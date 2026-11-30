@@ -1,18 +1,19 @@
 import { Router } from 'express';
-import { requireAuth } from '../middleware/auth.js';
-import { requireOwner, getCompanies, createCompany, updateCompany, deleteCompany, toggleCompanyStatus } from '../controllers/platform.controller.js';
+import { requireMainAuth } from '../middleware/mainAuth.js';
+import { requireOwner, getCompanies, createCompany, updateCompany, deleteCompany, toggleCompanyStatus, quickLogin } from '../controllers/platform.controller.js';
 
 const router = Router();
 
-router.use(requireAuth);    // JWT verify + user load
-router.use(requireOwner);   // is_owner check
+router.use(requireMainAuth);   // JWT verify (works with or without workspace context)
+router.use(requireOwner);      // is_owner check
 
-router.get('/',                        getCompanies);    // GET /api/platform
-router.get('/companies',               getCompanies);    // GET /api/platform/companies
+router.get('/',                        getCompanies);
+router.get('/companies',               getCompanies);
 router.post('/',                       createCompany);
-router.post('/companies',              createCompany);   // POST /api/platform/companies
+router.post('/companies',              createCompany);
 router.patch('/companies/toggle-status/:id', toggleCompanyStatus);
 router.patch('/:id',                   updateCompany);
 router.delete('/:id',                  deleteCompany);
+router.post('/companies/:id/quick-login', quickLogin);
 
 export default router;

@@ -12,6 +12,7 @@ import { registerWorkspaceModels } from '../utils/registerWorkspaceModels.js';
 import { seedStagesForWorkspace }  from '../utils/stages.js';
 import { seedMastersForWorkspace } from '../utils/masters.js';
 import { getUserModel }            from '../models/tenant/User.model.js';
+import { signToken }               from '../middleware/auth.js';
 
 /** Guard — only the platform owner may manage companies. */
 export const requireOwner = (req, _res, next) => {
@@ -98,6 +99,7 @@ export const createCompany = asyncHandler(async (req, res) => {
     dbUri:     finalDbUri,
     software:  cleanSoftware,
     is_active: true,
+    ...(req.body.logo ? { logo: req.body.logo } : {}),
   });
 
   // ── Connect workspace DB & register software-specific models ──
@@ -140,6 +142,7 @@ export const updateCompany = asyncHandler(async (req, res) => {
     return res.status(400).json(new apiResponse(400, null, 'You cannot suspend your own company.'));
   if (typeof req.body.name === 'string' && req.body.name.trim()) w.name = req.body.name.trim();
   if (typeof req.body.is_active === 'boolean') w.is_active = req.body.is_active;
+  if (typeof req.body.logo === 'string') w.logo = req.body.logo;
   await w.save();
   res.json(new apiResponse(200, { id: String(w._id), name: w.name, is_active: w.is_active !== false }));
 });
@@ -163,4 +166,38 @@ export const toggleCompanyStatus = asyncHandler(async (req, res) => {
   w.is_active = !w.is_active;
   await w.save();
   res.json(new apiResponse(200, { id: String(w._id), is_active: w.is_active }, `Company ${w.is_active ? 'activated' : 'deactivated'} successfully`));
+});
+
+// POST /api/platform/companies/:id/quick-login
+// Owner uses this to open a company's CRM directly — returns a short-lived JWT
+// for the workspace super_admin so the browser can auto-login.
+export const quickLogin = asyncHandler(async (req, res) => {
+  const w = await Workspace.findById(idParam(req.params.id));
+  if (!w)         return res.status(404).json(new apiResponse(404, null, 'Company not found'));
+  if (!w.is_active) return res.status(400).json(new apiResponse(400, null, 'Company is suspended'));
+
+  if (!w.dbUri) return res.status(500).json(new apiResponse(500, null, 'Workspace has no database configured'));
+
+  // Connect to workspace DB
+  const db = await getTenantDB(w.dbUri);
+  registerWorkspaceModels(db, w.software || 'crm');
+
+  const User = getUserModel(db);
+  // Find the super_admin of this workspace
+  const superAdmin = await User.findOne({ role: 'super_admin', is_active: true }).sort({ created_at: 1 });
+  if (!superAdmin)
+    return res.status(404).json(new apiResponse(404, null, 'No active super_admin found in this workspace'));
+
+  const token = signToken(superAdmin);
+
+  res.json(new apiResponse(200, {
+    token,
+    workspace: w.subdomain,
+    user: {
+      id:        String(superAdmin._id),
+      email:     superAdmin.email,
+      full_name: superAdmin.full_name,
+      role:      superAdmin.role,
+    },
+  }, 'Quick-login token generated'));
 });

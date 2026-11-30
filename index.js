@@ -19,12 +19,20 @@ import { errorHandler }        from './middleware/error.js';
 /* ================= REALTIME ================= */
 import { initRealtime } from './utils/realtime.js';
 
+/* ================= ROUTES — SUBSCRIPTION / PLANS / TRIAL ================= */
+import subscriptionRoutes     from './routes/subscription.routes.js';
+import subscriptionPlanRoutes from './routes/subscriptionPlan.routes.js';
+import freeTrialRoutes        from './routes/freeTrialPackage.routes.js';
+import { getSchools, getSchoolById } from './controllers/subscription.controller.js';
+import { requireMainAuth } from './middleware/mainAuth.js';
+
 /* ================= ROUTES — PUBLIC (no workspace/auth) ================= */
 import webhookRoutes  from './routes/webhook.routes.js';
 import fileRoutes     from './routes/file.routes.js';
 import authRoutes     from './routes/auth.routes.js';
 import platformRoutes from './routes/platform.routes.js';
 import crmLeadRoutes  from './routes/crmLead.routes.js';
+import uploadRoutes   from './routes/upload.routes.js';
 
 /* ================= ROUTES — WORKSPACE (require x-workspace-id) ================= */
 import leadRoutes       from './routes/lead.routes.js';
@@ -86,15 +94,24 @@ app.get('/', (_req, res) => res.json({ name: 'AucWin CRM API', status: 'running'
 app.get('/api/health', (_req, res) => res.json({ ok: true, time: new Date().toISOString() }));
 
 /* ================= PUBLIC ROUTES (no tenant context needed) ================= */
-app.use('/api/webhooks', webhookRoutes);    // Facebook + website-form webhooks
-app.use('/api/files',    fileRoutes);       // Signed document download links
+app.use('/api/webhooks',  webhookRoutes);   // Facebook + website-form webhooks
+app.use('/api/files',     fileRoutes);      // Signed document download links
+app.use('/api/upload',    uploadRoutes);    // Image upload (logo etc.) — NO workspace needed
 
-/* ================= AUTH (requires workspace context for user lookup) ================= */
-app.use(workspaceMiddleware);               // Resolves x-workspace-id → req.workspace + req.db
+/* ── Platform / Subscription / Schools — main DB only, NO workspace context ── */
+app.use('/api/platform',         platformRoutes);
+app.use('/api/crm-leads',        crmLeadRoutes);
+app.use('/api/subscription',     subscriptionRoutes);
+app.use('/api/subscriptionPlan', subscriptionPlanRoutes);
+app.use('/api/free-trial-packages', freeTrialRoutes);
+app.get('/api/schools',     requireAuth, getSchools);
+app.get('/api/schools/:id', requireAuth, getSchoolById);
 
-app.use('/api/auth',      authRoutes);       // login, register, forgot-password
-app.use('/api/platform',  platformRoutes);  // owner-only: manage companies (uses main DB)
-app.use('/api/crm-leads', crmLeadRoutes);   // CRM registrations / leads (public register + owner manage)
+/* ================= WORKSPACE MIDDLEWARE (resolves x-workspace-id → req.db) ================= */
+app.use(workspaceMiddleware);
+
+/* ================= AUTH ================= */
+app.use('/api/auth', authRoutes);          // login, register, forgot-password
 
 /* ================= PROTECTED ROUTES (workspace + auth required) ================= */
 app.use('/api', requireAuth);

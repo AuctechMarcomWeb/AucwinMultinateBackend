@@ -18,6 +18,7 @@ const workspaceSchema = new Schema(
     subdomain: { type: String, required: true, lowercase: true, trim: true },
     dbUri:     { type: String, required: true },
     is_active: { type: Boolean, default: true },
+    logo:      { type: String, default: null },     // uploaded image URL
 
     /* Which product this workspace runs */
     software:  {
