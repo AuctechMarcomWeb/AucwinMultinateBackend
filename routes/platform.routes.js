@@ -1,10 +1,13 @@
-const router = require("express").Router();
-const ctrl = require("../controllers/platform.controller");
+import { Router } from 'express';
+import { requireOwner, getCompanies, createCompany, updateCompany, deleteCompany } from '../controllers/platform.controller.js';
 
-router.use(ctrl.requireOwner);
+const router = Router();
 
-router.get("/companies",       ctrl.getCompanies);
-router.post("/companies",      ctrl.createCompany);
-router.patch("/companies/:id", ctrl.updateCompany);
+router.use(requireOwner);
 
-module.exports = router;
+router.get('/',        getCompanies);
+router.post('/',       createCompany);
+router.patch('/:id',   updateCompany);
+router.delete('/:id',  deleteCompany);
+
+export default router;

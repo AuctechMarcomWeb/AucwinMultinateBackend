@@ -1,11 +1,13 @@
-const router = require("express").Router();
-const ctrl = require("../controllers/client.controller");
+import { Router } from 'express';
+import * as ctrl from '../controllers/client.controller.js';
 
-router.get("/",              ctrl.getClients);
-router.get("/:id",           ctrl.getClientById);
-router.post("/",             ctrl.createClient);
-router.patch("/:id",         ctrl.updateClient);
-router.delete("/:id",        ctrl.deleteClient);
-router.post("/:id/log-call", ctrl.logCall);
+const router = Router();
 
-module.exports = router;
+router.get('/',              ctrl.getClients);
+router.get('/:id',           ctrl.getClientById);
+router.post('/',             ctrl.createClient);
+router.patch('/:id',         ctrl.updateClient);
+router.delete('/:id',        ctrl.deleteClient);
+router.post('/:id/log-call', ctrl.logCall);
+
+export default router;

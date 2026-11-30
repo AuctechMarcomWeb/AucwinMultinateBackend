@@ -1,7 +1,8 @@
-/** Public file route — served via signed URLs (no requireAuth). */
-const router = require("express").Router();
-const { serveFile } = require("../controllers/record.controller");
+import { Router } from 'express';
+import { serveFile } from '../controllers/record.controller.js';
 
-router.get("/:id", serveFile);
+const router = Router();
 
-module.exports = router;
+router.get('/:id', serveFile);
+
+export default router;

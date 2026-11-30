@@ -1,10 +1,12 @@
-const router = require("express").Router();
-const ctrl = require("../controllers/master.controller");
+import { Router } from 'express';
+import * as ctrl from '../controllers/master.controller.js';
 
-router.get("/masters",          ctrl.getMasters);
-router.post("/masters",         ctrl.createMaster);
-router.patch("/masters/:id",    ctrl.updateMaster);
-router.post("/masters/reorder", ctrl.reorderMasters);
-router.delete("/masters/:id",   ctrl.deleteMaster);
+const router = Router();
 
-module.exports = router;
+router.get('/masters',           ctrl.getMasters);
+router.post('/masters',          ctrl.createMaster);
+router.post('/masters/reorder',  ctrl.reorderMasters);
+router.patch('/masters/:id',     ctrl.updateMaster);
+router.delete('/masters/:id',    ctrl.deleteMaster);
+
+export default router;

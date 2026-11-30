@@ -1,10 +1,12 @@
-const router = require("express").Router();
-const ctrl = require("../controllers/followup.controller");
+import { Router } from 'express';
+import * as ctrl from '../controllers/followup.controller.js';
 
-router.get("/",      ctrl.getFollowUps);
-router.get("/:id",   ctrl.getFollowUpById);
-router.post("/",     ctrl.createFollowUp);
-router.patch("/:id", ctrl.updateFollowUp);
-router.delete("/:id",ctrl.deleteFollowUp);
+const router = Router();
 
-module.exports = router;
+router.get('/',       ctrl.getFollowUps);
+router.get('/:id',    ctrl.getFollowUpById);
+router.post('/',      ctrl.createFollowUp);
+router.patch('/:id',  ctrl.updateFollowUp);
+router.delete('/:id', ctrl.deleteFollowUp);
+
+export default router;

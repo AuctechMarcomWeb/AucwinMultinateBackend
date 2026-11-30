@@ -1,5 +1,5 @@
-const nodemailer = require("nodemailer");
-const config = require("../config");
+import nodemailer from 'nodemailer';
+import config from '../config/index.js';
 
 let transport = null;
 function getTransport() {
@@ -13,8 +13,7 @@ function getTransport() {
   return transport;
 }
 
-/** Sends an email; when SMTP is not configured the message is printed to the log instead. */
-async function sendMail({ to, subject, text, html }) {
+export async function sendMail({ to, subject, text, html }) {
   const t = getTransport();
   if (!t) {
     console.log(`\n[mail] SMTP not configured — email to ${to}\nSubject: ${subject}\n${text}\n`);
@@ -22,5 +21,3 @@ async function sendMail({ to, subject, text, html }) {
   }
   return t.sendMail({ from: config.smtp.from, to, subject, text, html });
 }
-
-module.exports = { sendMail };

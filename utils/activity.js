@@ -1,5 +1,2 @@
-/**
- * Backward-compatible re-export.
- * Logic has moved to services/activity.service.js
- */
-module.exports = require("../services/activity.service");
+// Backward-compatible re-export — logic lives in services/activity.service.js
+export * from '../services/activity.service.js';

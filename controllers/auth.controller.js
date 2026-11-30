@@ -1,10 +1,14 @@
-const bcrypt = require("bcryptjs");
-const crypto = require("crypto");
-const config = require("../config");
-const { User, Workspace } = require("../models");
-const { signToken } = require("../middleware/auth");
-const { wrap, bad, HttpError, idParam, json } = require("../utils/http");
-const { sendMail } = require("../utils/mail");
+import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
+import config from '../config/index.js';
+import { getUserModel } from '../models/tenant/User.model.js';
+import Workspace        from '../models/schemas/Workspace.js';
+import { signToken }    from '../middleware/auth.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import { apiResponse }  from '../utils/apiResponse.js';
+import { apiError }     from '../utils/apiError.js';
+import { idParam, json } from '../utils/http.js';
+import { sendMail }     from '../utils/mail.js';
 
 const loginHits = new Map();
 function tooManyAttempts(key, max = 10, windowMs = 15 * 60_000) {
@@ -15,114 +19,111 @@ function tooManyAttempts(key, max = 10, windowMs = 15 * 60_000) {
   return arr.length > max;
 }
 
-const profileOf = (id) =>
-  User.findById(id).populate({ path: "department", select: "name" });
+// GET /api/auth/me
+export const getMe = asyncHandler(async (req, res) => {
+  const User = getUserModel(req.db);
+  const user = await User.findById(req.user._id).populate({ path: 'department', select: 'name' });
+  res.json(new apiResponse(200, json(user)));
+});
 
-const login = wrap(async (req, res) => {
-  const email = String(req.body.email || "").trim().toLowerCase();
-  const password = String(req.body.password || "");
-  if (!email || !password) throw bad("Email and password are required.");
-  if (tooManyAttempts(`${req.ip}:${email}`))
-    throw new HttpError(429, "Too many attempts. Wait a few minutes and try again.", "rate_limited");
+// POST /api/auth/login  { email, password }
+export const login = asyncHandler(async (req, res) => {
+  if (!req.db) return apiError(res, 400, false, 'Workspace not found. Send x-workspace-id header.');
+  const User = getUserModel(req.db);
+  const email    = String(req.body.email    || '').trim().toLowerCase();
+  const password = String(req.body.password || '');
+  if (!email || !password) return apiError(res, 400, false, 'Email and password are required.');
+  if (tooManyAttempts(`${req.ip}:${email}`)) return apiError(res, 429, false, 'Too many attempts. Wait a few minutes and try again.');
   const user = await User.findOne({ email });
-  if (!user || !(await bcrypt.compare(password, user.password_hash)))
-    throw new HttpError(401, "Invalid login credentials", "invalid_credentials");
-  if (!user.is_active)
-    throw new HttpError(403, "Your account has been deactivated. Contact your administrator.", "inactive");
-  if (user.is_owner !== true && user.workspace_id) {
-    const ws = await Workspace.findById(user.workspace_id).select("is_active").lean();
-    if (ws && ws.is_active === false)
-      throw new HttpError(403, "This company's access has been suspended. Please contact support.", "workspace_suspended");
+  if (!user || !(await bcrypt.compare(password, user.password_hash))) return apiError(res, 401, false, 'Invalid login credentials');
+  if (!user.is_active) return apiError(res, 403, false, 'Your account has been deactivated. Contact your administrator.');
+  if (user.workspace_id) {
+    const ws = await Workspace.findById(user.workspace_id).select('is_active').lean();
+    if (ws && ws.is_active === false) return apiError(res, 403, false, "This workspace's access has been suspended.");
   }
-  const profile = await profileOf(user._id);
-  res.json({ token: signToken(user), user: json(profile) });
+  const profile = await User.findById(user._id).populate({ path: 'department', select: 'name' });
+  res.json(new apiResponse(200, { token: signToken(user), user: json(profile) }, 'Login successful'));
 });
 
-const getMe = wrap(async (req, res) => {
-  res.json(json(await profileOf(req.user._id)));
-});
-
-const impersonate = wrap(async (req, res) => {
+// POST /api/auth/impersonate  { user_id }  — super_admin only
+export const impersonate = asyncHandler(async (req, res) => {
+  const User = getUserModel(req.db);
   const me = req.user;
-  if (me.role !== "super_admin" && me.is_owner !== true)
-    throw new HttpError(403, "Only a super admin can use Login as.", "forbidden");
+  if (me.role !== 'super_admin' && me.is_owner !== true) return apiError(res, 403, false, 'Only a super admin can use Login as.');
   const target = await User.findById(idParam(req.body.user_id));
-  if (!target || String(target.workspace_id) !== String(me.workspace_id))
-    throw bad("User not found.");
-  if (String(target._id) === String(me._id))
-    throw bad("You are already signed in as yourself.");
-  if (!target.is_active) throw bad("That account is deactivated — reactivate it first.");
-  console.log(`[impersonate] ${me.email} -> ${target.email} (ws ${me.workspace_id})`);
-  const profile = await profileOf(target._id);
-  res.json({ token: signToken(target), user: json(profile) });
+  if (!target || String(target.workspace_id) !== String(me.workspace_id)) return apiError(res, 400, false, 'User not found.');
+  if (String(target._id) === String(me._id)) return apiError(res, 400, false, 'You are already signed in as yourself.');
+  if (!target.is_active) return apiError(res, 400, false, 'That account is deactivated — reactivate it first.');
+  const profile = await User.findById(target._id).populate({ path: 'department', select: 'name' });
+  res.json(new apiResponse(200, { token: signToken(target), user: json(profile) }));
 });
 
-const changePassword = wrap(async (req, res) => {
-  const pw = String(req.body.password || "");
-  if (pw.length < 8) throw bad("Password must be at least 8 characters");
-  if (pw.length > 128) throw bad("Password is too long");
+// POST /api/auth/password  { current_password, password }
+export const changePassword = asyncHandler(async (req, res) => {
+  const pw = String(req.body.password || '');
+  if (pw.length < 8)   return apiError(res, 400, false, 'Password must be at least 8 characters');
+  if (pw.length > 128) return apiError(res, 400, false, 'Password is too long');
   if (req.body.current_password !== undefined) {
-    const current = String(req.body.current_password || "");
-    if (!(await bcrypt.compare(current, req.user.password_hash)))
-      throw bad("Your current password is not correct.", "wrong_password");
-    if (current === pw) throw bad("The new password must be different from the current one.");
+    const current = String(req.body.current_password || '');
+    if (!(await bcrypt.compare(current, req.user.password_hash))) return apiError(res, 400, false, 'Your current password is not correct.');
+    if (current === pw) return apiError(res, 400, false, 'The new password must be different from the current one.');
   }
-  req.user.password_hash = await bcrypt.hash(pw, 10);
-  req.user.token_version = (req.user.token_version || 0) + 1;
+  const User = getUserModel(req.db);
+  req.user.password_hash  = await bcrypt.hash(pw, 10);
+  req.user.token_version  = (req.user.token_version || 0) + 1;
   await req.user.save();
-  res.json({ ok: true, token: signToken(req.user) });
+  res.json(new apiResponse(200, { token: signToken(req.user) }));
 });
 
-const forgotPassword = wrap(async (req, res) => {
-  const email = String(req.body.email || "").trim().toLowerCase();
-  if (tooManyAttempts(`forgot:${req.ip}`, 5, 15 * 60_000))
-    throw new HttpError(429, "Too many requests. Try again later.", "rate_limited");
+// POST /api/auth/forgot  { email }
+export const forgotPassword = asyncHandler(async (req, res) => {
+  if (!req.db) return apiError(res, 400, false, 'Workspace not found. Send x-workspace-id header.');
+  const User  = getUserModel(req.db);
+  const email = String(req.body.email || '').trim().toLowerCase();
+  if (tooManyAttempts(`forgot:${req.ip}`, 5, 15 * 60_000)) return apiError(res, 429, false, 'Too many requests. Try again later.');
   const user = email ? await User.findOne({ email, is_active: true }) : null;
   if (user) {
-    const token = crypto.randomBytes(32).toString("hex");
-    user.reset_token_hash = crypto.createHash("sha256").update(token).digest("hex");
-    user.reset_expires = new Date(Date.now() + 60 * 60_000);
+    const token = crypto.randomBytes(32).toString('hex');
+    user.reset_token_hash = crypto.createHash('sha256').update(token).digest('hex');
+    user.reset_expires    = new Date(Date.now() + 60 * 60_000);
     await user.save();
     const link = `${config.webAppUrl}/reset-password?token=${token}`;
-    await sendMail({
-      to: user.email,
-      subject: "Reset your AucWin CRM password",
-      text: `Hi ${user.full_name || ""},\n\nUse this link to choose a new password (valid for 1 hour):\n${link}\n\nIf you did not ask for this, ignore this email.`,
-      html: `<p>Hi ${user.full_name || ""},</p><p>Use this link to choose a new password (valid for 1 hour):</p><p><a href="${link}">${link}</a></p><p>If you did not ask for this, ignore this email.</p>`,
-    }).catch((e) => console.error("[mail] failed:", e.message));
+    await sendMail({ to: user.email, subject: 'Reset your AucWin CRM password', text: `Hi ${user.full_name || ''},\n\nUse this link (valid 1 hour):\n${link}`, html: `<p>Hi ${user.full_name || ''},</p><p><a href="${link}">${link}</a></p>` }).catch((e) => console.error('[mail]', e.message));
   }
-  res.json({ ok: true });
+  res.json(new apiResponse(200, null, 'If this email exists, a reset link was sent.'));
 });
 
-const resetPassword = wrap(async (req, res) => {
-  const token = String(req.body.token || "");
-  const pw = String(req.body.password || "");
-  if (pw.length < 8) throw bad("Password must be at least 8 characters");
-  const hash = crypto.createHash("sha256").update(token).digest("hex");
+// POST /api/auth/reset  { token, password }
+export const resetPassword = asyncHandler(async (req, res) => {
+  if (!req.db) return apiError(res, 400, false, 'Workspace not found. Send x-workspace-id header.');
+  const User = getUserModel(req.db);
+  const token = String(req.body.token    || '');
+  const pw    = String(req.body.password || '');
+  if (pw.length < 8) return apiError(res, 400, false, 'Password must be at least 8 characters');
+  const hash = crypto.createHash('sha256').update(token).digest('hex');
   const user = await User.findOne({ reset_token_hash: hash, reset_expires: { $gt: new Date() } });
-  if (!user) throw bad("This reset link is invalid or has expired. Ask for a new one.");
-  user.password_hash = await bcrypt.hash(pw, 10);
+  if (!user) return apiError(res, 400, false, 'This reset link is invalid or has expired. Ask for a new one.');
+  user.password_hash    = await bcrypt.hash(pw, 10);
   user.reset_token_hash = null;
-  user.reset_expires = null;
-  user.token_version = (user.token_version || 0) + 1;
+  user.reset_expires    = null;
+  user.token_version    = (user.token_version || 0) + 1;
   await user.save();
-  res.json({ ok: true });
+  res.json(new apiResponse(200, null, 'Password reset successfully'));
 });
 
-const addPushToken = wrap(async (req, res) => {
-  const t = String(req.body.token || "");
-  if (!t) throw bad("token required");
+// POST /api/auth/push-token  { token }
+export const addPushToken = asyncHandler(async (req, res) => {
+  const t = String(req.body.token || '');
+  if (!t) return apiError(res, 400, false, 'token required');
+  const User = getUserModel(req.db);
   await User.updateOne({ _id: req.user._id }, { $addToSet: { push_tokens: t } });
-  res.json({ ok: true });
+  res.json(new apiResponse(200, null, 'Push token added'));
 });
 
-const removePushToken = wrap(async (req, res) => {
-  const t = String(req.body?.token || req.query.token || "");
+// DELETE /api/auth/push-token  { token }
+export const removePushToken = asyncHandler(async (req, res) => {
+  const t = String(req.body?.token || req.query.token || '');
+  const User = getUserModel(req.db);
   await User.updateOne({ _id: req.user._id }, { $pull: { push_tokens: t } });
-  res.json({ ok: true });
+  res.json(new apiResponse(200, null, 'Push token removed'));
 });
-
-module.exports = {
-  login, getMe, impersonate, changePassword,
-  forgotPassword, resetPassword, addPushToken, removePushToken,
-};

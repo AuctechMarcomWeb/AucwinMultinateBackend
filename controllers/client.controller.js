@@ -1,84 +1,90 @@
-const { Client } = require("../models");
-const { wrap, bad, forbidden, idParam, oid, pick, blankToNull, sameId, json } = require("../utils/http");
-const { isAdmin, isSuper, scopeFilter, canAssignTo, stampOwnership, loadAccessible } = require("../services/access.service");
-const { deleteClientCascade } = require("../services/cascade.service");
-const { logActivity } = require("../services/activity.service");
-const { emitChange } = require("../utils/realtime");
-const { searchFilter, callFields } = require("./lead.controller");
+import { getClientModel }  from '../models/tenant/Client.model.js';
+import { asyncHandler }    from '../utils/asyncHandler.js';
+import { apiResponse }     from '../utils/apiResponse.js';
+import { bad, forbidden, idParam, oid, pick, blankToNull, sameId, json } from '../utils/http.js';
+import { isAdmin, isSuper, scopeFilter, canAssignTo, stampOwnership, loadAccessible } from '../services/access.service.js';
+import { deleteClientCascade } from '../services/cascade.service.js';
+import { logActivity }     from '../services/activity.service.js';
+import { emitChange }      from '../utils/realtime.js';
+import { searchFilter, callFields } from './lead.controller.js';
 
-const FIELDS = ["name", "phone", "email", "company", "address", "service_status", "service_name", "contract_value", "notes", "assigned_to", "lead_id"];
-const TEXT = ["phone", "email", "company", "address", "notes", "service_name"];
-const ASSIGNEE = { path: "assignee", select: "full_name" };
+const FIELDS   = ['name','phone','email','company','address','service_status','service_name','contract_value','notes','assigned_to','lead_id'];
+const TEXT     = ['phone','email','company','address','notes','service_name'];
+const ASSIGNEE = { path: 'assignee', select: 'full_name' };
 
 function clean(body, u) {
-  const d = blankToNull(pick(body, [...FIELDS, "department_id"]), TEXT);
+  const d = blankToNull(pick(body, [...FIELDS, 'department_id']), TEXT);
   if (!isSuper(u)) delete d.department_id;
-  else if ("department_id" in d) d.department_id = oid(d.department_id);
-  if ("assigned_to" in d) d.assigned_to = oid(d.assigned_to);
-  if ("lead_id" in d) d.lead_id = oid(d.lead_id);
-  if ("contract_value" in d) d.contract_value = Number(d.contract_value) || 0;
-  if ("name" in d) d.name = String(d.name || "").trim();
+  else if ('department_id' in d) d.department_id = oid(d.department_id);
+  if ('assigned_to' in d)    d.assigned_to    = oid(d.assigned_to);
+  if ('lead_id' in d)        d.lead_id        = oid(d.lead_id);
+  if ('contract_value' in d) d.contract_value = Number(d.contract_value) || 0;
+  if ('name' in d)           d.name           = String(d.name || '').trim();
   return d;
 }
 
-const getClients = wrap(async (req, res) => {
+export const getClients = asyncHandler(async (req, res) => {
+  const Client = getClientModel(req.db);
   const q = req.query;
-  const and = [scopeFilter(req.user), searchFilter(q.search, ["name", "email", "phone", "company"])];
-  if (q.status) and.push({ service_status: q.status });
+  const and = [scopeFilter(req.user), searchFilter(q.search, ['name','email','phone','company'])];
+  if (q.status)      and.push({ service_status: q.status });
   if (q.assigned_to) and.push({ assigned_to: oid(q.assigned_to) });
   const rows = await Client.find({ $and: and }).sort({ created_at: -1 }).limit(2000).populate(ASSIGNEE);
-  res.json(rows.map(json));
+  res.json(new apiResponse(200, rows.map(json)));
 });
 
-const getClientById = wrap(async (req, res) => {
+export const getClientById = asyncHandler(async (req, res) => {
+  const Client = getClientModel(req.db);
   const c = await loadAccessible(Client, req.user, idParam(req.params.id));
   await c.populate(ASSIGNEE);
-  res.json(json(c));
+  res.json(new apiResponse(200, json(c)));
 });
 
-const createClient = wrap(async (req, res) => {
+export const createClient = asyncHandler(async (req, res) => {
+  const Client = getClientModel(req.db);
   const data = clean(req.body, req.user);
-  if (!data.name) throw bad("Name is required");
-  if (data.assigned_to && !(await canAssignTo(req.user, data.assigned_to)))
-    throw forbidden("You cannot assign this client to that person.");
-  await stampOwnership(req.user, data);
+  if (!data.name) return res.status(400).json(new apiResponse(400, null, 'Name is required'));
+  if (data.assigned_to && !(await canAssignTo(req.db, req.user, data.assigned_to)))
+    return res.status(403).json(new apiResponse(403, null, 'You cannot assign this client to that person.'));
+  await stampOwnership(req.db, req.user, data);
   const c = await Client.create(data);
-  emitChange("clients");
+  emitChange('clients');
   await c.populate(ASSIGNEE);
-  res.status(201).json(json(c));
+  res.status(201).json(new apiResponse(201, json(c)));
 });
 
-const updateClient = wrap(async (req, res) => {
+export const updateClient = asyncHandler(async (req, res) => {
+  const Client = getClientModel(req.db);
   const c = await loadAccessible(Client, req.user, idParam(req.params.id));
   const data = clean(req.body, req.user);
-  if ("name" in data && !data.name) throw bad("Name is required");
-  if ("assigned_to" in data && !sameId(data.assigned_to, c.assigned_to) && !(await canAssignTo(req.user, data.assigned_to)))
-    throw forbidden("You cannot assign this client to that person.");
+  if ('name' in data && !data.name) return res.status(400).json(new apiResponse(400, null, 'Name is required'));
+  if ('assigned_to' in data && !sameId(data.assigned_to, c.assigned_to) && !(await canAssignTo(req.db, req.user, data.assigned_to)))
+    return res.status(403).json(new apiResponse(403, null, 'You cannot assign this client to that person.'));
   c.set(data);
   await c.save();
-  emitChange("clients");
+  emitChange('clients');
   await c.populate(ASSIGNEE);
-  res.json(json(c));
+  res.json(new apiResponse(200, json(c)));
 });
 
-const deleteClient = wrap(async (req, res) => {
-  if (!isAdmin(req.user)) throw forbidden("You do not have permission to delete this client.");
+export const deleteClient = asyncHandler(async (req, res) => {
+  const Client = getClientModel(req.db);
+  if (!isAdmin(req.user)) return res.status(403).json(new apiResponse(403, null, 'You do not have permission to delete this client.'));
   const c = await loadAccessible(Client, req.user, idParam(req.params.id));
-  await deleteClientCascade(c._id);
-  emitChange("clients");
-  emitChange("payments");
-  emitChange("follow_ups");
-  res.json({ ok: true, count: 1 });
+  await deleteClientCascade(req.db, c._id);
+  emitChange('clients');
+  emitChange('payments');
+  emitChange('follow_ups');
+  res.json(new apiResponse(200, { count: 1 }));
 });
 
-const logCall = wrap(async (req, res) => {
+export const logCall = asyncHandler(async (req, res) => {
+  const Client = getClientModel(req.db);
   const c = await loadAccessible(Client, req.user, idParam(req.params.id));
   const { title, metadata } = callFields(req.body);
-  await logActivity({ client_id: c._id, type: "call", title, metadata, user_id: req.user._id, department_id: c.department_id, workspace_id: c.workspace_id });
+  await logActivity(req.db, { client_id: c._id, type: 'call', title, metadata, user_id: req.user._id, department_id: c.department_id, workspace_id: c.workspace_id });
   c.last_contacted_at = new Date();
   await c.save();
-  emitChange("clients");
-  res.json({ ok: true });
+  emitChange('clients');
+  res.json(new apiResponse(200, { ok: true }));
 });
-
-module.exports = { getClients, getClientById, createClient, updateClient, deleteClient, logCall };

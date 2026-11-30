@@ -1,10 +1,12 @@
-const router = require("express").Router();
-const ctrl = require("../controllers/leadStage.controller");
+import { Router } from 'express';
+import * as ctrl from '../controllers/leadStage.controller.js';
 
-router.get("/lead-stages",           ctrl.getLeadStages);
-router.post("/lead-stages",          ctrl.createLeadStage);
-router.patch("/lead-stages/:id",     ctrl.updateLeadStage);
-router.post("/lead-stages/reorder",  ctrl.reorderLeadStages);
-router.delete("/lead-stages/:id",    ctrl.deleteLeadStage);
+const router = Router();
 
-module.exports = router;
+router.get('/lead-stages',           ctrl.getLeadStages);
+router.post('/lead-stages',          ctrl.createLeadStage);
+router.post('/lead-stages/reorder',  ctrl.reorderLeadStages);
+router.patch('/lead-stages/:id',     ctrl.updateLeadStage);
+router.delete('/lead-stages/:id',    ctrl.deleteLeadStage);
+
+export default router;

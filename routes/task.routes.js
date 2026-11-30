@@ -1,9 +1,11 @@
-const router = require("express").Router();
-const ctrl = require("../controllers/task.controller");
+import { Router } from 'express';
+import * as ctrl from '../controllers/task.controller.js';
 
-router.get("/",      ctrl.getTasks);
-router.post("/",     ctrl.createTask);
-router.patch("/:id", ctrl.updateTask);
-router.delete("/:id",ctrl.deleteTask);
+const router = Router();
 
-module.exports = router;
+router.get('/',       ctrl.getTasks);
+router.post('/',      ctrl.createTask);
+router.patch('/:id',  ctrl.updateTask);
+router.delete('/:id', ctrl.deleteTask);
+
+export default router;

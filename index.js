@@ -1,122 +1,141 @@
-/**
- * AucWin CRM backend — entry point.
- *   npm run dev   (auto-restart on changes)
- *   npm start
- */
-const http = require("http");
-const fs   = require("fs");
-const express      = require("express");
-const cors         = require("cors");
-const helmet       = require("helmet");
-const compression  = require("compression");
-const morgan       = require("morgan");
-const mongoose     = require("mongoose");
+import './config/env.js';          // ← Must be first — loads .env before any other imports
+import express       from 'express';
+import cors          from 'cors';
+import cookieParser  from 'cookie-parser';
+import helmet        from 'helmet';
+import compression   from 'compression';
+import morgan        from 'morgan';
+import http          from 'http';
+import fs            from 'fs';
 
-const config           = require("./config");
-const { requireAuth }  = require("./middleware/auth");
-const { errorHandler } = require("./middleware/error");
-const { initRealtime } = require("./utils/realtime");
-const { ensureAllWorkspaceChannels } = require("./utils/channels");
-const { ensureOwner }  = require("./utils/ensureOwner");
-const {
-  ensureWorkspacesMigrated,
-  fixLegacyIndexes,
-  ensureHierarchySeeded,
-} = require("./utils/bootstrap");
-const { ensureStagesSeeded }  = require("./utils/stages");
-const { ensureMastersSeeded } = require("./utils/masters");
-const { startReminderJob }    = require("./jobs/reminders");
+/* ================= DB ================= */
+import connectMainDB from './config/db.js';
 
-// ---- CORS ----
-const corsOptions = {
-  origin: true,
-  credentials: true,
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Api-Key", "X-Requested-With", "Accept"],
-  maxAge: 86400,
-};
+/* ================= MIDDLEWARE ================= */
+import { workspaceMiddleware } from './middleware/workspace.middleware.js';
+import { requireAuth }         from './middleware/auth.js';
+import { errorHandler }        from './middleware/error.js';
 
-// ---- Express app ----
+/* ================= REALTIME ================= */
+import { initRealtime } from './utils/realtime.js';
+
+/* ================= ROUTES — PUBLIC (no workspace/auth) ================= */
+import webhookRoutes  from './routes/webhook.routes.js';
+import fileRoutes     from './routes/file.routes.js';
+import authRoutes     from './routes/auth.routes.js';
+import platformRoutes from './routes/platform.routes.js';
+
+/* ================= ROUTES — WORKSPACE (require x-workspace-id) ================= */
+import leadRoutes       from './routes/lead.routes.js';
+import clientRoutes     from './routes/client.routes.js';
+import taskRoutes       from './routes/task.routes.js';
+import followupRoutes   from './routes/followup.routes.js';
+import recordRoutes     from './routes/record.routes.js';
+import workspaceRoutes  from './routes/workspace.routes.js';
+import teamRoutes       from './routes/team.routes.js';
+import leadStageRoutes  from './routes/leadStage.routes.js';
+import masterRoutes     from './routes/master.routes.js';
+import chatRoutes       from './routes/chat.routes.js';
+import integrationRoutes from './routes/integration.routes.js';
+
+/* ================= APP SETUP ================= */
 const app = express();
-app.set("trust proxy", 1);
-app.disable("x-powered-by");
 
-app.use(cors(corsOptions));
-app.options("*", cors(corsOptions));
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use(compression());
+app.use(cookieParser());
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true }));
+app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev'));
+
+/* ================= CORS ================= */
+const allowedOrigins = (process.env.CLIENT_URL || '')
+  .split(',').map((u) => u.trim()).filter(Boolean);
+
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true);
+    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return callback(null, true);
+    if (allowedOrigins.includes('*')) return callback(null, true);
+    if (allowedOrigins.includes(origin)) return callback(null, true);
+    const baseDomain = process.env.BASE_DOMAIN || '';
+    if (baseDomain && origin.endsWith(`.${baseDomain}`)) return callback(null, true);
+    return callback(new Error(`CORS: origin '${origin}' not allowed`));
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Workspace-Id', 'X-Api-Key', 'X-Requested-With', 'Accept'],
+}));
+app.options('*', cors());
+
 app.use(helmet({
-  crossOriginResourcePolicy: { policy: "cross-origin" },
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
   crossOriginOpenerPolicy: false,
   contentSecurityPolicy: false,
 }));
-app.use(compression());
-app.use(morgan(config.env === "production" ? "combined" : "dev"));
 
-app.get("/", (_req, res) => res.json({ name: "AucWin CRM API", status: "running", health: "/api/health" }));
-app.get("/api/health", (_req, res) => res.json({ ok: true, time: new Date().toISOString() }));
+/* ================= HEALTH CHECK ================= */
+app.get('/', (_req, res) => res.json({ name: 'AucWin CRM API', status: 'running', health: '/api/health' }));
+app.get('/api/health', (_req, res) => res.json({ ok: true, time: new Date().toISOString() }));
 
-// Public routes (no auth required)
-app.use("/api/webhooks", require("./routes/webhook.routes"));
+/* ================= PUBLIC ROUTES (no tenant context needed) ================= */
+app.use('/api/webhooks', webhookRoutes);    // Facebook + website-form webhooks
+app.use('/api/files',    fileRoutes);       // Signed document download links
 
-app.use(express.json({ limit: "5mb" }));
-app.use(express.urlencoded({ extended: true }));
+/* ================= AUTH (requires workspace context for user lookup) ================= */
+app.use(workspaceMiddleware);               // Resolves x-workspace-id → req.workspace + req.db
 
-// Public: signed document download links
-app.use("/api/files", require("./routes/file.routes"));
+app.use('/api/auth',     authRoutes);       // login, register, forgot-password
+app.use('/api/platform', platformRoutes);   // owner-only: manage companies (uses main DB)
 
-// Auth routes
-app.use("/api/auth", require("./routes/auth.routes"));
+/* ================= PROTECTED ROUTES (workspace + auth required) ================= */
+app.use('/api', requireAuth);
 
-// All routes below require a signed-in, active user
-app.use("/api", requireAuth);
-app.use("/api",            require("./routes/leadStage.routes"));
-app.use("/api",            require("./routes/master.routes"));
-app.use("/api",            require("./routes/team.routes"));
-app.use("/api/leads",      require("./routes/lead.routes"));
-app.use("/api/clients",    require("./routes/client.routes"));
-app.use("/api/follow-ups", require("./routes/followup.routes"));
-app.use("/api/tasks",      require("./routes/task.routes"));
-app.use("/api",            require("./routes/record.routes"));
-app.use("/api",            require("./routes/workspace.routes"));
-app.use("/api/chat",       require("./routes/chat.routes"));
-app.use("/api/integrations", require("./routes/integration.routes"));
-app.use("/api/platform",   require("./routes/platform.routes"));
+app.use('/api/leads',        leadRoutes);
+app.use('/api/clients',      clientRoutes);
+app.use('/api/tasks',        taskRoutes);
+app.use('/api/follow-ups',   followupRoutes);
+app.use('/api',              recordRoutes);       // activities, documents, payments
+app.use('/api',              workspaceRoutes);    // todos, notes, calendar, dashboard
+app.use('/api',              teamRoutes);         // departments, profiles, reports
+app.use('/api',              leadStageRoutes);
+app.use('/api',              masterRoutes);
+app.use('/api/chat',         chatRoutes);
+app.use('/api/integrations', integrationRoutes);
 
-// data-sources route (keep old file until it's updated separately)
-app.use("/api", require("./routes/data-sources"));
+/* ================= FALLBACK ================= */
+app.use('/api', (_req, res) => res.status(404).json({ statusCode: 404, success: false, message: 'Not found', data: null }));
 
-app.use("/api", (_req, res) => res.status(404).json({ error: "Not found", code: "not_found" }));
+/* ================= GLOBAL ERROR HANDLER ================= */
 app.use(errorHandler);
 
-// ---- Start ----
+/* ================= SERVER START ================= */
+const PORT = Number(process.env.PORT || 5000);
+
+const server = http.createServer(app);
+
 async function start() {
-  fs.mkdirSync(config.uploadDir, { recursive: true });
-  await mongoose.connect(config.mongoUri);
-  console.log(`MongoDB connected: ${config.mongoUri.replace(/\/\/[^@]*@/, "//***@")}`);
-  await fixLegacyIndexes();
-  await ensureWorkspacesMigrated();
-  await ensureOwner();
-  await ensureStagesSeeded();
-  await ensureMastersSeeded();
-  await ensureHierarchySeeded();
-  await ensureAllWorkspaceChannels();
+  // Ensure upload dir exists (for legacy disk uploads)
+  fs.mkdirSync(process.env.UPLOAD_DIR || './uploads', { recursive: true });
 
-  const server = http.createServer(app);
-  initRealtime(server, corsOptions);
-  startReminderJob();
+  // Connect main DB (stores Workspace registry)
+  await connectMainDB();
 
-  server.listen(config.port, () => {
-    console.log(`AucWin CRM API listening on port ${config.port} (${config.env}, TZ ${config.timezone})`);
-    console.log(`Documents stored in: ${require("./utils/files").storageName()}`);
-    console.log(`Health check: http://localhost:${config.port}/api/health`);
+  // Start socket.io realtime
+  initRealtime(server, { origin: allowedOrigins.includes('*') ? true : allowedOrigins, credentials: true });
+
+  server.listen(PORT, () => {
+    console.log(`✅ AucWin CRM API running on port ${PORT} (${process.env.NODE_ENV || 'development'})`);
+    console.log(`   Health: http://localhost:${PORT}/api/health`);
+    console.log(`   Multi-tenant: subdomain-based DB isolation active`);
   });
 
-  const shutdown = async () => { server.close(); await mongoose.disconnect(); process.exit(0); };
-  process.on("SIGINT",  shutdown);
-  process.on("SIGTERM", shutdown);
+  const shutdown = async () => { server.close(); process.exit(0); };
+  process.on('SIGINT',  shutdown);
+  process.on('SIGTERM', shutdown);
 }
 
-if (require.main === module) {
-  start().catch((e) => { console.error("Failed to start:", e); process.exit(1); });
-}
+start().catch((e) => { console.error('Failed to start:', e); process.exit(1); });
 
-module.exports = app;
+export default app;

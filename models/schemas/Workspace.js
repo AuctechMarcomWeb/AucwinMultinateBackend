@@ -1,12 +1,36 @@
-const { mongoose, Schema, nullableRef, baseOptions } = require("./base");
+/**
+ * Workspace — Main DB model (one record per company + software).
+ * Stored in the central MongoDB (MONGODB_URI), not in a workspace-specific DB.
+ *
+ * One company (subdomain) can run MULTIPLE softwares — CRM, HR, School —
+ * each gets its own Workspace record AND its own dedicated MongoDB database:
+ *
+ *   acme + crm    →  acme_crm
+ *   acme + hr     →  acme_hr
+ *   acme + school →  acme_school
+ */
+import mongoose from 'mongoose';
+import { Schema, baseOptions } from './base.js';
 
 const workspaceSchema = new Schema(
   {
-    name: { type: String, required: true, trim: true },
+    name:      { type: String, required: true, trim: true },
+    subdomain: { type: String, required: true, lowercase: true, trim: true },
+    dbUri:     { type: String, required: true },
     is_active: { type: Boolean, default: true },
-    created_by: nullableRef("User"),
+
+    /* Which product this workspace runs */
+    software:  {
+      type: String,
+      enum: ['crm', 'hr', 'school'],
+      default: 'crm',
+      index: true,
+    },
   },
   baseOptions(),
 );
 
-module.exports = mongoose.model("Workspace", workspaceSchema);
+/* Real unique pair: same subdomain allowed once PER software */
+workspaceSchema.index({ subdomain: 1, software: 1 }, { unique: true });
+
+export default mongoose.model('Workspace', workspaceSchema);

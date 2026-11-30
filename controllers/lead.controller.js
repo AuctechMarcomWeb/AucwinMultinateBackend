@@ -1,334 +1,267 @@
-const { Lead, LeadStage, Client, Activity, User, EMAIL_RE, digits } = require("../models");
-const { wrap, bad, forbidden, idParam, oid, pick, blankToNull, escapeRegex, sameId, json } = require("../utils/http");
-const { isAdmin, isSuper, scopeFilter, canAssignTo, stampOwnership, loadAccessible } = require("../services/access.service");
-const { logActivity } = require("../services/activity.service");
-const { deleteLeadCascade } = require("../services/cascade.service");
-const { emitChange } = require("../utils/realtime");
-const { masterKeySet } = require("../utils/masters");
+import { getLeadModel }      from '../models/tenant/Lead.model.js';
+import { getLeadStageModel } from '../models/tenant/LeadStage.model.js';
+import { getClientModel }    from '../models/tenant/Client.model.js';
+import { getActivityModel }  from '../models/tenant/Activity.model.js';
+import { getUserModel }      from '../models/tenant/User.model.js';
+import { EMAIL_RE, digits }  from '../models/tenant/Lead.model.js';
+import { asyncHandler }      from '../utils/asyncHandler.js';
+import { apiResponse }       from '../utils/apiResponse.js';
+import { bad, forbidden, idParam, oid, pick, blankToNull, escapeRegex, sameId, json } from '../utils/http.js';
+import { isAdmin, isSuper, scopeFilter, canAssignTo, stampOwnership, loadAccessible } from '../services/access.service.js';
+import { logActivity }       from '../services/activity.service.js';
+import { deleteLeadCascade } from '../services/cascade.service.js';
+import { emitChange }        from '../utils/realtime.js';
+import { masterKeySet }      from '../utils/masters.js';
 
-const FIELDS = ["name", "phone", "email", "company", "address", "source", "source_dataset", "status", "estimated_value", "notes", "assigned_to"];
-const TEXT = ["phone", "email", "company", "address", "notes"];
-const SORTABLE = ["created_at", "updated_at", "name", "status", "source", "estimated_value", "company", "last_contacted_at", "email"];
-const ASSIGNEE = { path: "assignee", select: "full_name" };
-const SHARED = { path: "shared_with", select: "full_name" };
+const FIELDS   = ['name','phone','email','company','address','source','source_dataset','status','estimated_value','notes','assigned_to'];
+const TEXT     = ['phone','email','company','address','notes'];
+const SORTABLE = ['created_at','updated_at','name','status','source','estimated_value','company','last_contacted_at','email'];
+const ASSIGNEE = { path: 'assignee', select: 'full_name' };
+const SHARED   = { path: 'shared_with', select: 'full_name' };
 
-// ---- Stage helpers ----
-async function stageKeySet(ws) {
-  const rows = await LeadStage.find({ workspace_id: ws }).select("key").lean();
+// ── Stage helpers ────────────────────────────────────────────────────────────
+async function stageKeySet(db, ws) {
+  const LeadStage = getLeadStageModel(db);
+  const rows = await LeadStage.find({ workspace_id: ws }).select('key').lean();
   return new Set(rows.map((r) => r.key));
 }
-async function defaultStageKey(ws) {
-  const s =
-    (await LeadStage.findOne({ workspace_id: ws, role: "new" }).select("key").lean()) ||
-    (await LeadStage.findOne({ workspace_id: ws }).sort({ position: 1 }).select("key").lean());
-  return s ? s.key : "new_lead";
+async function defaultStageKey(db, ws) {
+  const LeadStage = getLeadStageModel(db);
+  const s = (await LeadStage.findOne({ workspace_id: ws, role: 'new' }).select('key').lean())
+         || (await LeadStage.findOne({ workspace_id: ws }).sort({ position: 1 }).select('key').lean());
+  return s ? s.key : 'new_lead';
 }
-async function wonStageKey(ws) {
-  const s = await LeadStage.findOne({ workspace_id: ws, role: "won" }).select("key").lean();
-  return s ? s.key : "sale_done";
+async function wonStageKey(db, ws) {
+  const LeadStage = getLeadStageModel(db);
+  const s = await LeadStage.findOne({ workspace_id: ws, role: 'won' }).select('key').lean();
+  return s ? s.key : 'sale_done';
 }
 
-function searchFilter(search, fields) {
-  const s = String(search || "").trim();
+export function searchFilter(search, fields) {
+  const s = String(search || '').trim();
   if (!s) return {};
-  const re = new RegExp(escapeRegex(s), "i");
+  const re = new RegExp(escapeRegex(s), 'i');
   return { $or: fields.map((f) => ({ [f]: re })) };
 }
 
 function clean(body, u) {
-  const d = blankToNull(pick(body, [...FIELDS, "department_id"]), TEXT);
+  const d = blankToNull(pick(body, [...FIELDS, 'department_id']), TEXT);
   if (!isSuper(u)) delete d.department_id;
-  else if ("department_id" in d) d.department_id = oid(d.department_id);
-  if ("assigned_to" in d) d.assigned_to = oid(d.assigned_to);
-  if ("estimated_value" in d) d.estimated_value = Number(d.estimated_value) || 0;
-  if ("name" in d) d.name = String(d.name || "").trim();
+  else if ('department_id' in d) d.department_id = oid(d.department_id);
+  if ('assigned_to' in d)     d.assigned_to     = oid(d.assigned_to);
+  if ('estimated_value' in d) d.estimated_value  = Number(d.estimated_value) || 0;
+  if ('name' in d)            d.name             = String(d.name || '').trim();
   return d;
 }
 
-async function resolveShared(u, body, primaryId) {
-  if (!("shared_with" in body)) return undefined;
+async function resolveShared(db, u, body, primaryId) {
+  if (!('shared_with' in body)) return undefined;
   const raw = Array.isArray(body.shared_with) ? body.shared_with : [];
   const ids = [...new Set(raw.map((x) => (x && x.id) || x).map(String))]
     .map(oid).filter(Boolean)
     .filter((id) => !primaryId || String(id) !== String(primaryId));
   const ok = [];
   for (const id of ids) {
-    if (!(await canAssignTo(u, id)))
-      throw forbidden("You cannot share this lead with that person.");
+    if (!(await canAssignTo(db, u, id))) throw forbidden('You cannot share this lead with that person.');
     ok.push(id);
   }
   return ok;
 }
 
-// ---- Call helpers ----
-function fmtDur(sec) {
-  const s = Math.max(0, Math.round(Number(sec) || 0));
-  const m = Math.floor(s / 60);
-  return m ? `${m}m ${s % 60}s` : `${s}s`;
-}
-const CALL_OUTCOMES = new Set(["answered", "not_answered"]);
+// ── Call log helpers ─────────────────────────────────────────────────────────
+const CALL_OUTCOMES = new Set(['answered', 'not_answered']);
+const fmtDur = (sec) => { const s = Math.max(0, Math.round(Number(sec) || 0)); const m = Math.floor(s / 60); return m ? `${m}m ${s % 60}s` : `${s}s`; };
 
-function callFields(body) {
+export function callFields(body) {
   const outcome = CALL_OUTCOMES.has(body.outcome) ? body.outcome : null;
   let dur = Number(body.duration_seconds);
   if (!Number.isFinite(dur) || dur < 0) dur = 0;
-  if (outcome !== "answered") dur = outcome === "not_answered" ? 0 : dur;
-  let title = "Outbound call";
-  if (outcome === "answered")
-    title = dur ? `Outbound call — Answered (${fmtDur(dur)})` : "Outbound call — Answered";
-  else if (outcome === "not_answered") title = "Outbound call — Not answered";
-  return { title, metadata: { outcome, duration_seconds: outcome === "answered" ? dur : 0 } };
+  if (outcome !== 'answered') dur = outcome === 'not_answered' ? 0 : dur;
+  let title = 'Outbound call';
+  if (outcome === 'answered') title = dur ? `Outbound call — Answered (${fmtDur(dur)})` : 'Outbound call — Answered';
+  else if (outcome === 'not_answered') title = 'Outbound call — Not answered';
+  return { title, metadata: { outcome, duration_seconds: outcome === 'answered' ? dur : 0 } };
 }
 
-// ---- Route handlers ----
-const getLeads = wrap(async (req, res) => {
+// ── Controllers ──────────────────────────────────────────────────────────────
+export const getLeads = asyncHandler(async (req, res) => {
+  const Lead = getLeadModel(req.db);
   const q = req.query;
   const page = Math.max(0, Number(q.page) || 0);
   const size = Math.min(500, Math.max(1, Number(q.pageSize) || 25));
-  const and = [scopeFilter(req.user), searchFilter(q.search, ["name", "email", "phone", "company"])];
+  const and = [scopeFilter(req.user), searchFilter(q.search, ['name','email','phone','company'])];
   if (q.status) and.push({ status: q.status });
   if (q.source) and.push({ source: q.source });
   if (q.source_dataset) and.push({ source_dataset: q.source_dataset });
-  if (q.assigned_to === "unassigned") {
-    and.push({ assigned_to: null });
-  } else if (q.assigned_to) {
-    const aid = oid(q.assigned_to);
-    and.push({ $or: [{ assigned_to: aid }, { shared_with: aid }, { created_by: aid }] });
-  }
+  if (q.assigned_to === 'unassigned') and.push({ assigned_to: null });
+  else if (q.assigned_to) { const aid = oid(q.assigned_to); and.push({ $or: [{ assigned_to: aid }, { shared_with: aid }, { created_by: aid }] }); }
   const filter = { $and: and };
-  const sortField = SORTABLE.includes(q.sort) ? q.sort : "created_at";
+  const sortField = SORTABLE.includes(q.sort) ? q.sort : 'created_at';
   const [rows, count] = await Promise.all([
-    Lead.find(filter)
-      .sort({ [sortField]: q.dir === "asc" ? 1 : -1, _id: -1 })
-      .skip(page * size).limit(size)
-      .populate(ASSIGNEE).populate(SHARED),
+    Lead.find(filter).sort({ [sortField]: q.dir === 'asc' ? 1 : -1, _id: -1 }).skip(page * size).limit(size).populate(ASSIGNEE).populate(SHARED),
     Lead.countDocuments(filter),
   ]);
-  res.json({ rows: rows.map(json), count });
+  res.json(new apiResponse(200, { rows: rows.map(json), count }));
 });
 
-const exportLeads = wrap(async (req, res) => {
+export const exportLeads = asyncHandler(async (req, res) => {
+  const Lead = getLeadModel(req.db);
   const rows = await Lead.find(scopeFilter(req.user)).sort({ created_at: -1 }).limit(5000).populate(ASSIGNEE);
-  res.json(rows.map(json));
+  res.json(new apiResponse(200, rows.map(json)));
 });
 
-const bulkAssign = wrap(async (req, res) => {
+export const bulkAssign = asyncHandler(async (req, res) => {
+  const Lead = getLeadModel(req.db);
   const { ids, all, filter: f = {}, assigned_to, mode } = req.body || {};
   const target = oid(assigned_to);
-  if (!target) throw bad("Pick an agent to assign to.");
-  if (mode !== "transfer" && mode !== "share") throw bad("Invalid assign mode.");
-  if (!(await canAssignTo(req.user, target))) throw forbidden("You cannot assign leads to that person.");
-
+  if (!target) return res.status(400).json(new apiResponse(400, null, 'Pick an agent to assign to.'));
+  if (mode !== 'transfer' && mode !== 'share') return res.status(400).json(new apiResponse(400, null, 'Invalid assign mode.'));
+  if (!(await canAssignTo(req.db, req.user, target))) return res.status(403).json(new apiResponse(403, null, 'You cannot assign leads to that person.'));
   const and = [scopeFilter(req.user)];
   if (all) {
-    and.push(searchFilter(f.search, ["name", "email", "phone", "company"]));
+    and.push(searchFilter(f.search, ['name','email','phone','company']));
     if (f.status) and.push({ status: f.status });
     if (f.source) and.push({ source: f.source });
     if (f.source_dataset) and.push({ source_dataset: f.source_dataset });
-    if (f.assigned_to === "unassigned") {
-      and.push({ assigned_to: null });
-    } else if (f.assigned_to) {
-      const aid = oid(f.assigned_to);
-      and.push({ $or: [{ assigned_to: aid }, { shared_with: aid }, { created_by: aid }] });
-    }
+    if (f.assigned_to === 'unassigned') and.push({ assigned_to: null });
+    else if (f.assigned_to) { const aid = oid(f.assigned_to); and.push({ $or: [{ assigned_to: aid }, { shared_with: aid }, { created_by: aid }] }); }
   } else {
     const list = (Array.isArray(ids) ? ids : []).map(oid).filter(Boolean);
-    if (!list.length) throw bad("No leads selected.");
+    if (!list.length) return res.status(400).json(new apiResponse(400, null, 'No leads selected.'));
     and.push({ _id: { $in: list } });
   }
-
   let result;
-  if (mode === "transfer") {
+  if (mode === 'transfer') {
     result = await Lead.updateMany({ $and: and }, { $set: { assigned_to: target }, $pull: { shared_with: target } });
   } else {
-    const firstAssign = await Lead.updateMany(
-      { $and: [...and, { assigned_to: null }] },
-      { $set: { assigned_to: target }, $pull: { shared_with: target } },
-    );
-    const coAssign = await Lead.updateMany(
-      { $and: [...and, { assigned_to: { $ne: null } }, { assigned_to: { $ne: target } }] },
-      { $addToSet: { shared_with: target } },
-    );
-    result = { modifiedCount: (firstAssign.modifiedCount ?? firstAssign.nModified ?? 0) + (coAssign.modifiedCount ?? coAssign.nModified ?? 0) };
+    const fa = await Lead.updateMany({ $and: [...and, { assigned_to: null }] }, { $set: { assigned_to: target }, $pull: { shared_with: target } });
+    const ca = await Lead.updateMany({ $and: [...and, { assigned_to: { $ne: null } }, { assigned_to: { $ne: target } }] }, { $addToSet: { shared_with: target } });
+    result = { modifiedCount: (fa.modifiedCount ?? 0) + (ca.modifiedCount ?? 0) };
   }
-  emitChange("leads");
-  res.json({ ok: true, modified: result.modifiedCount ?? result.nModified ?? 0 });
+  emitChange('leads');
+  res.json(new apiResponse(200, { modified: result.modifiedCount ?? 0 }));
 });
 
-const importLeads = wrap(async (req, res) => {
+export const importLeads = asyncHandler(async (req, res) => {
+  const Lead     = getLeadModel(req.db);
+  const Activity = getActivityModel(req.db);
   const rows = Array.isArray(req.body.rows) ? req.body.rows : [];
-  if (rows.length > 5000) throw bad("Import at most 5000 rows at a time");
-  const me = req.user;
-  const ws = me.workspace_id;
-  const stageKeys = await stageKeySet(ws);
-  const defKey = await defaultStageKey(ws);
-  const sourceKeys = await masterKeySet(ws, "lead_source");
-  const dataset = String(req.body.dataset_name || "").trim().slice(0, 160) || null;
-
-  const wantedIds = [...new Set(rows.map((r) => oid(r.assigned_to)).filter(Boolean).map(String))];
-  const users = wantedIds.length
-    ? await User.find({ _id: { $in: wantedIds }, workspace_id: ws }).select("department_id role").lean()
-    : [];
-  const userMap = new Map(users.map((u) => [String(u._id), u]));
-  const canAssign = (target) => {
+  if (rows.length > 5000) return res.status(400).json(new apiResponse(400, null, 'Import at most 5000 rows at a time'));
+  const me = req.user, ws = me.workspace_id;
+  const stageKeys  = await stageKeySet(req.db, ws);
+  const defKey     = await defaultStageKey(req.db, ws);
+  const sourceKeys = await masterKeySet(req.db, ws, 'lead_source');
+  const dataset    = String(req.body.dataset_name || '').trim().slice(0, 160) || null;
+  const wantedIds  = [...new Set(rows.map((r) => oid(r.assigned_to)).filter(Boolean).map(String))];
+  const User       = getUserModel(req.db);
+  const users      = wantedIds.length ? await User.find({ _id: { $in: wantedIds }, workspace_id: ws }).select('department_id role').lean() : [];
+  const userMap    = new Map(users.map((u) => [String(u._id), u]));
+  const canAssign  = (target) => {
     const u = target && userMap.get(String(target));
     if (!u) return false;
-    if (me.role === "super_admin") return true;
+    if (me.role === 'super_admin') return true;
     if (sameId(target, me._id)) return true;
-    if (me.role === "admin") return u.department_id != null && sameId(u.department_id, me.department_id);
+    if (me.role === 'admin') return u.department_id != null && sameId(u.department_id, me.department_id);
     return false;
   };
-
   const docs = [];
   for (const r of rows) {
-    const name = String(r.name || "").trim().slice(0, 200);
+    const name = String(r.name || '').trim().slice(0, 200);
     if (!name) continue;
     let assigned = oid(r.assigned_to);
     if (assigned && !canAssign(assigned)) assigned = null;
-    if (me.role === "employee") assigned = me._id;
+    if (me.role === 'employee') assigned = me._id;
     const au = assigned ? userMap.get(String(assigned)) : null;
     let email = r.email ? String(r.email).trim() : null;
     if (email && !EMAIL_RE.test(email)) email = null;
     const phone = r.phone || null;
-    docs.push({
-      workspace_id: ws, name, phone, phone_digits: digits(phone), email,
-      company: r.company || null, address: r.address || null,
-      source: sourceKeys.has(r.source) ? r.source : "other",
-      source_dataset: dataset || String(r.source_dataset || "").trim().slice(0, 160) || null,
-      status: stageKeys.has(r.status) ? r.status : defKey,
-      estimated_value: Number(r.estimated_value) > 0 ? Number(r.estimated_value) : 0,
-      notes: r.notes || null, assigned_to: assigned,
-      department_id: (au && au.department_id) || me.department_id || null,
-      created_by: me._id,
-    });
+    docs.push({ workspace_id: ws, name, phone, phone_digits: digits(phone), email, company: r.company || null, address: r.address || null, source: sourceKeys.has(r.source) ? r.source : 'other', source_dataset: dataset || String(r.source_dataset || '').trim().slice(0, 160) || null, status: stageKeys.has(r.status) ? r.status : defKey, estimated_value: Number(r.estimated_value) > 0 ? Number(r.estimated_value) : 0, notes: r.notes || null, assigned_to: assigned, department_id: (au && au.department_id) || me.department_id || null, created_by: me._id });
   }
-
   let inserted = [];
   if (docs.length) {
     try { inserted = await Lead.insertMany(docs, { ordered: false }); }
     catch (e) { inserted = e.insertedDocs || []; if (!inserted.length && !e.insertedDocs) throw e; }
   }
-  if (inserted.length) {
-    await Activity.insertMany(
-      inserted.map((lead) => ({
-        workspace_id: lead.workspace_id, lead_id: lead._id,
-        type: "created", title: "Lead created", user_id: me._id, department_id: lead.department_id,
-      })),
-      { ordered: false },
-    );
-  }
-  emitChange("leads");
-  emitChange("activities");
-  res.json({ count: inserted.length });
+  if (inserted.length) await Activity.insertMany(inserted.map((lead) => ({ workspace_id: lead.workspace_id, lead_id: lead._id, type: 'created', title: 'Lead created', user_id: me._id, department_id: lead.department_id })), { ordered: false });
+  emitChange('leads'); emitChange('activities');
+  res.status(201).json(new apiResponse(201, { count: inserted.length }));
 });
 
-const getLeadById = wrap(async (req, res) => {
+export const getLeadById = asyncHandler(async (req, res) => {
+  const Lead = getLeadModel(req.db);
   const lead = await loadAccessible(Lead, req.user, idParam(req.params.id));
-  await lead.populate(ASSIGNEE);
-  await lead.populate(SHARED);
-  res.json(json(lead));
+  await lead.populate(ASSIGNEE); await lead.populate(SHARED);
+  res.json(new apiResponse(200, json(lead)));
 });
 
-const createLead = wrap(async (req, res) => {
+export const createLead = asyncHandler(async (req, res) => {
+  const Lead = getLeadModel(req.db);
   const data = clean(req.body, req.user);
-  if (!data.name) throw bad("Name is required");
-  if (data.status) {
-    const keys = await stageKeySet(req.user.workspace_id);
-    if (!keys.has(data.status)) throw bad("Unknown lead stage.");
-  } else {
-    data.status = await defaultStageKey(req.user.workspace_id);
-  }
-  if (data.assigned_to && !(await canAssignTo(req.user, data.assigned_to)))
-    throw forbidden("You cannot assign this lead to that person.");
-  await stampOwnership(req.user, data);
-  const shared = await resolveShared(req.user, req.body, data.assigned_to);
+  if (!data.name) return res.status(400).json(new apiResponse(400, null, 'Name is required'));
+  if (data.status) { const keys = await stageKeySet(req.db, req.user.workspace_id); if (!keys.has(data.status)) return res.status(400).json(new apiResponse(400, null, 'Unknown lead stage.')); }
+  else data.status = await defaultStageKey(req.db, req.user.workspace_id);
+  if (data.assigned_to && !(await canAssignTo(req.db, req.user, data.assigned_to))) return res.status(403).json(new apiResponse(403, null, 'You cannot assign this lead to that person.'));
+  await stampOwnership(req.db, req.user, data);
+  const shared = await resolveShared(req.db, req.user, req.body, data.assigned_to);
   if (shared !== undefined) data.shared_with = shared;
   const lead = await Lead.create(data);
-  await logActivity({ lead_id: lead._id, type: "created", title: "Lead created", user_id: lead.created_by, department_id: lead.department_id });
-  emitChange("leads");
-  await lead.populate(ASSIGNEE);
-  await lead.populate(SHARED);
-  res.status(201).json(json(lead));
+  await logActivity(req.db, { lead_id: lead._id, type: 'created', title: 'Lead created', user_id: lead.created_by, department_id: lead.department_id });
+  emitChange('leads');
+  await lead.populate(ASSIGNEE); await lead.populate(SHARED);
+  res.status(201).json(new apiResponse(201, json(lead)));
 });
 
-const updateLead = wrap(async (req, res) => {
+export const updateLead = asyncHandler(async (req, res) => {
+  const Lead = getLeadModel(req.db);
   const lead = await loadAccessible(Lead, req.user, idParam(req.params.id));
   const data = clean(req.body, req.user);
-  if ("name" in data && !data.name) throw bad("Name is required");
-  if ("status" in data && data.status) {
-    const keys = await stageKeySet(req.user.workspace_id);
-    if (!keys.has(data.status)) throw bad("Unknown lead stage.");
-  }
+  if ('name' in data && !data.name) return res.status(400).json(new apiResponse(400, null, 'Name is required'));
+  if ('status' in data && data.status) { const keys = await stageKeySet(req.db, req.user.workspace_id); if (!keys.has(data.status)) return res.status(400).json(new apiResponse(400, null, 'Unknown lead stage.')); }
   const old = { status: lead.status, assigned_to: lead.assigned_to };
-  if ("assigned_to" in data && !sameId(data.assigned_to, lead.assigned_to) && !(await canAssignTo(req.user, data.assigned_to)))
-    throw forbidden("You cannot assign this lead to that person.");
+  if ('assigned_to' in data && !sameId(data.assigned_to, lead.assigned_to) && !(await canAssignTo(req.db, req.user, data.assigned_to))) return res.status(403).json(new apiResponse(403, null, 'You cannot assign this lead to that person.'));
   lead.set(data);
-  const shared = await resolveShared(req.user, req.body, lead.assigned_to);
+  const shared = await resolveShared(req.db, req.user, req.body, lead.assigned_to);
   if (shared !== undefined) lead.shared_with = shared;
   await lead.save();
-  if ("status" in data && data.status !== old.status)
-    await logActivity({ lead_id: lead._id, type: "status_change", title: `Status changed from ${old.status} to ${lead.status}`, metadata: { from: old.status, to: lead.status }, user_id: req.user._id, department_id: lead.department_id });
-  if ("assigned_to" in data && !sameId(old.assigned_to, lead.assigned_to))
-    await logActivity({ lead_id: lead._id, type: "assignment", title: "Lead reassigned", metadata: { from: old.assigned_to ? String(old.assigned_to) : null, to: lead.assigned_to ? String(lead.assigned_to) : null }, user_id: req.user._id, department_id: lead.department_id });
-  emitChange("leads");
-  await lead.populate(ASSIGNEE);
-  await lead.populate(SHARED);
-  res.json(json(lead));
+  if ('status' in data && data.status !== old.status) await logActivity(req.db, { lead_id: lead._id, type: 'status_change', title: `Status changed from ${old.status} to ${lead.status}`, metadata: { from: old.status, to: lead.status }, user_id: req.user._id, department_id: lead.department_id });
+  if ('assigned_to' in data && !sameId(old.assigned_to, lead.assigned_to)) await logActivity(req.db, { lead_id: lead._id, type: 'assignment', title: 'Lead reassigned', metadata: { from: old.assigned_to ? String(old.assigned_to) : null, to: lead.assigned_to ? String(lead.assigned_to) : null }, user_id: req.user._id, department_id: lead.department_id });
+  emitChange('leads');
+  await lead.populate(ASSIGNEE); await lead.populate(SHARED);
+  res.json(new apiResponse(200, json(lead)));
 });
 
-const deleteLead = wrap(async (req, res) => {
-  if (!isAdmin(req.user)) throw forbidden("You do not have permission to delete this lead.");
+export const deleteLead = asyncHandler(async (req, res) => {
+  const Lead = getLeadModel(req.db);
+  if (!isAdmin(req.user)) return res.status(403).json(new apiResponse(403, null, 'You do not have permission to delete this lead.'));
   const lead = await loadAccessible(Lead, req.user, idParam(req.params.id));
-  await deleteLeadCascade(lead._id);
-  emitChange("leads");
-  emitChange("follow_ups");
-  emitChange("documents");
-  res.json({ ok: true, count: 1 });
+  await deleteLeadCascade(req.db, lead._id);
+  emitChange('leads'); emitChange('follow_ups'); emitChange('documents');
+  res.json(new apiResponse(200, { count: 1 }));
 });
 
-const convertLead = wrap(async (req, res) => {
-  const lead = await loadAccessible(Lead, req.user, idParam(req.params.id));
-  if (lead.converted_client_id) throw bad("Lead has already been converted");
+export const convertLead = asyncHandler(async (req, res) => {
+  const Lead   = getLeadModel(req.db);
+  const Client = getClientModel(req.db);
+  const lead   = await loadAccessible(Lead, req.user, idParam(req.params.id));
+  if (lead.converted_client_id) return res.status(400).json(new apiResponse(400, null, 'Lead has already been converted'));
   const cv = req.body.contract_value;
-  const client = await Client.create({
-    workspace_id: lead.workspace_id, lead_id: lead._id,
-    name: lead.name, phone: lead.phone, email: lead.email,
-    company: lead.company, address: lead.address,
-    service_name: req.body.service_name || null,
-    contract_value: cv !== undefined && cv !== null && cv !== "" && !Number.isNaN(Number(cv)) ? Number(cv) : lead.estimated_value,
-    notes: lead.notes, assigned_to: lead.assigned_to,
-    department_id: lead.department_id, created_by: req.user._id,
-  });
-  const won = await wonStageKey(req.user.workspace_id);
-  const updated = await Lead.findOneAndUpdate(
-    { _id: lead._id, converted_client_id: null },
-    { $set: { status: won, converted_client_id: client._id } },
-    { new: true },
-  );
-  if (!updated) {
-    await Client.deleteOne({ _id: client._id });
-    throw bad("Lead has already been converted");
-  }
-  if (lead.status !== won)
-    await logActivity({ lead_id: lead._id, type: "status_change", title: `Status changed from ${lead.status} to ${won}`, metadata: { from: lead.status, to: won }, user_id: req.user._id, department_id: lead.department_id });
-  await logActivity({ lead_id: lead._id, client_id: client._id, type: "converted", title: "Lead converted to client", user_id: req.user._id, department_id: lead.department_id });
-  emitChange("leads");
-  emitChange("clients");
-  res.json(json(client));
+  const client = await Client.create({ workspace_id: lead.workspace_id, lead_id: lead._id, name: lead.name, phone: lead.phone, email: lead.email, company: lead.company, address: lead.address, service_name: req.body.service_name || null, contract_value: cv !== undefined && cv !== null && cv !== '' && !Number.isNaN(Number(cv)) ? Number(cv) : lead.estimated_value, notes: lead.notes, assigned_to: lead.assigned_to, department_id: lead.department_id, created_by: req.user._id });
+  const won     = await wonStageKey(req.db, req.user.workspace_id);
+  const updated = await Lead.findOneAndUpdate({ _id: lead._id, converted_client_id: null }, { $set: { status: won, converted_client_id: client._id } }, { new: true });
+  if (!updated) { await Client.deleteOne({ _id: client._id }); return res.status(400).json(new apiResponse(400, null, 'Lead has already been converted')); }
+  if (lead.status !== won) await logActivity(req.db, { lead_id: lead._id, type: 'status_change', title: `Status changed from ${lead.status} to ${won}`, metadata: { from: lead.status, to: won }, user_id: req.user._id, department_id: lead.department_id });
+  await logActivity(req.db, { lead_id: lead._id, client_id: client._id, type: 'converted', title: 'Lead converted to client', user_id: req.user._id, department_id: lead.department_id });
+  emitChange('leads'); emitChange('clients');
+  res.json(new apiResponse(200, json(client)));
 });
 
-const logCall = wrap(async (req, res) => {
+export const logCall = asyncHandler(async (req, res) => {
+  const Lead = getLeadModel(req.db);
   const lead = await loadAccessible(Lead, req.user, idParam(req.params.id));
   const { title, metadata } = callFields(req.body);
-  await logActivity({ lead_id: lead._id, type: "call", title, metadata, user_id: req.user._id, department_id: lead.department_id, workspace_id: lead.workspace_id });
+  await logActivity(req.db, { lead_id: lead._id, type: 'call', title, metadata, user_id: req.user._id, department_id: lead.department_id, workspace_id: lead.workspace_id });
   lead.last_contacted_at = new Date();
   await lead.save();
-  emitChange("leads");
-  res.json({ ok: true });
+  emitChange('leads');
+  res.json(new apiResponse(200, { ok: true }));
 });
-
-module.exports = {
-  getLeads, exportLeads, bulkAssign, importLeads,
-  getLeadById, createLead, updateLead, deleteLead,
-  convertLead, logCall, searchFilter, callFields,
-};
