@@ -20,13 +20,45 @@ export const requireOwner = (req, _res, next) => {
   next();
 };
 
-// GET /api/platform/companies
+// GET /api/platform/companies   OR   GET /api/platform
 export const getCompanies = asyncHandler(async (req, res) => {
-  const workspaces = await Workspace.find().sort({ created_at: 1 }).lean();
-  res.json(new apiResponse(200, workspaces.map((w) => ({
-    id: String(w._id), name: w.name, subdomain: w.subdomain,
-    is_active: w.is_active !== false, created_at: w.created_at,
-  }))));
+  const { search, isActive, software, page = 1, limit = 10, isPagination } = req.query;
+
+  const filter = {};
+  if (search)   filter.name      = { $regex: search, $options: 'i' };
+  if (software) filter.software  = software;
+  if (isActive !== undefined && isActive !== null && isActive !== '')
+    filter.is_active = isActive === 'true' || isActive === true;
+
+  const usePagination = isPagination === 'true' || isPagination === true;
+  const pageNum  = Math.max(1, parseInt(page)  || 1);
+  const limitNum = Math.max(1, parseInt(limit) || 10);
+
+  const [workspaces, total] = usePagination
+    ? await Promise.all([
+        Workspace.find(filter).sort({ created_at: -1 }).skip((pageNum - 1) * limitNum).limit(limitNum).lean(),
+        Workspace.countDocuments(filter),
+      ])
+    : [await Workspace.find(filter).sort({ created_at: -1 }).lean(), null];
+
+  const list = workspaces.map((w) => ({
+    id:         String(w._id),
+    _id:        String(w._id),
+    name:       w.name,
+    subdomain:  w.subdomain,
+    software:   w.software || 'crm',
+    is_active:  w.is_active !== false,
+    isActive:   w.is_active !== false,
+    created_at: w.created_at,
+    createdAt:  w.created_at,
+    email:      w.email || null,
+    logo:       w.logo  || null,
+  }));
+
+  res.json(new apiResponse(200, usePagination
+    ? { list, total, page: pageNum, limit: limitNum }
+    : list
+  ));
 });
 
 // POST /api/platform/companies
@@ -120,4 +152,15 @@ export const deleteCompany = asyncHandler(async (req, res) => {
     return res.status(400).json(new apiResponse(400, null, 'You cannot delete your own company.'));
   await w.deleteOne();
   res.json(new apiResponse(200, null, 'Company deleted'));
+});
+
+// PATCH /api/platform/companies/toggle-status/:id
+export const toggleCompanyStatus = asyncHandler(async (req, res) => {
+  const w = await Workspace.findById(idParam(req.params.id));
+  if (!w) return res.status(404).json(new apiResponse(404, null, 'Company not found'));
+  if (String(w._id) === String(req.user.workspace_id))
+    return res.status(400).json(new apiResponse(400, null, 'You cannot suspend your own company.'));
+  w.is_active = !w.is_active;
+  await w.save();
+  res.json(new apiResponse(200, { id: String(w._id), is_active: w.is_active }, `Company ${w.is_active ? 'activated' : 'deactivated'} successfully`));
 });

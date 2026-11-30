@@ -24,6 +24,7 @@ import webhookRoutes  from './routes/webhook.routes.js';
 import fileRoutes     from './routes/file.routes.js';
 import authRoutes     from './routes/auth.routes.js';
 import platformRoutes from './routes/platform.routes.js';
+import crmLeadRoutes  from './routes/crmLead.routes.js';
 
 /* ================= ROUTES — WORKSPACE (require x-workspace-id) ================= */
 import leadRoutes       from './routes/lead.routes.js';
@@ -65,7 +66,12 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Workspace-Id', 'X-Api-Key', 'X-Requested-With', 'Accept'],
+  allowedHeaders: [
+    'Content-Type', 'Authorization',
+    'X-Workspace-Id', 'x-workspace-id',
+    'X-Software', 'x-software',
+    'X-Api-Key', 'X-Requested-With', 'Accept',
+  ],
 }));
 app.options('*', cors());
 
@@ -86,8 +92,9 @@ app.use('/api/files',    fileRoutes);       // Signed document download links
 /* ================= AUTH (requires workspace context for user lookup) ================= */
 app.use(workspaceMiddleware);               // Resolves x-workspace-id → req.workspace + req.db
 
-app.use('/api/auth',     authRoutes);       // login, register, forgot-password
-app.use('/api/platform', platformRoutes);   // owner-only: manage companies (uses main DB)
+app.use('/api/auth',      authRoutes);       // login, register, forgot-password
+app.use('/api/platform',  platformRoutes);  // owner-only: manage companies (uses main DB)
+app.use('/api/crm-leads', crmLeadRoutes);   // CRM registrations / leads (public register + owner manage)
 
 /* ================= PROTECTED ROUTES (workspace + auth required) ================= */
 app.use('/api', requireAuth);
