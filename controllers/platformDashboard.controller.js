@@ -5,10 +5,17 @@
  */
 import Workspace            from '../models/schemas/Workspace.js';
 import CompanySubscription  from '../models/schemas/CompanySubscription.js';
-import SubscriptionPlan     from '../models/schemas/SubscriptionPlan.js';
 import { asyncHandler }     from '../utils/asyncHandler.js';
 import { apiResponse }      from '../utils/apiResponse.js';
-import dayjs                from 'dayjs';
+
+/* ── month key helper ── */
+const monthKey = (d) => {
+  const dt = new Date(d)
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`
+}
+const monthLabel = (d) => {
+  return new Date(d).toLocaleString('en-IN', { month: 'short' })
+}
 
 export const getPlatformDashboard = asyncHandler(async (req, res) => {
 
@@ -30,15 +37,16 @@ export const getPlatformDashboard = asyncHandler(async (req, res) => {
   const totalRevenue        = allSubs.reduce((s, r) => s + (r.totalAmount || 0), 0);
 
   /* ── Current month billing ── */
-  const thisMonth     = dayjs().format('YYYY-MM');
-  const thisMonthSubs = allSubs.filter(s => s.billingMonth === thisMonth);
+  const now       = new Date()
+  const thisMonth = monthKey(now)
+  const thisMonthSubs = allSubs.filter(s => s.billingMonth === thisMonth)
   const thisMonthCollected  = thisMonthSubs.filter(s => s.paidStatus === 'PAID').reduce((s, r) => s + (r.totalAmount || 0), 0);
   const thisMonthPending    = thisMonthSubs.filter(s => s.paidStatus !== 'PAID').reduce((s, r) => s + (r.totalAmount || 0), 0);
   const thisMonthPaidCount  = thisMonthSubs.filter(s => s.paidStatus === 'PAID').length;
   const thisMonthUnpaidCount = thisMonthSubs.filter(s => s.paidStatus !== 'PAID').length;
 
   /* ── Overdue ── */
-  const today       = dayjs().toDate();
+  const today       = new Date()
   const overdueSubs = allSubs.filter(s =>
     s.paidStatus !== 'PAID' && s.dueDate && new Date(s.dueDate) < today
   );
@@ -61,17 +69,17 @@ export const getPlatformDashboard = asyncHandler(async (req, res) => {
     .slice(0, 5);
 
   /* ── Monthly revenue trend (last 6 months) ── */
-  const revenueTrend = [];
+  const revenueTrend = []
   for (let i = 5; i >= 0; i--) {
-    const m     = dayjs().subtract(i, 'month');
-    const mKey  = m.format('YYYY-MM');
-    const mSubs = allSubs.filter(s => s.billingMonth === mKey);
+    const d    = new Date(now.getFullYear(), now.getMonth() - i, 1)
+    const mKey = monthKey(d)
+    const mSubs = allSubs.filter(s => s.billingMonth === mKey)
     revenueTrend.push({
-      month:     m.format('MMM'),
+      month:     monthLabel(d),
       billed:    mSubs.reduce((s, r) => s + (r.totalAmount || 0), 0),
       collected: mSubs.filter(s => s.paidStatus === 'PAID').reduce((s, r) => s + (r.totalAmount || 0), 0),
       companies: mSubs.length,
-    });
+    })
   }
 
   /* ── Recent companies ── */
