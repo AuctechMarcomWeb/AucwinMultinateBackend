@@ -27,7 +27,12 @@ export const getPlans = asyncHandler(async (req, res) => {
   if (isActive !== undefined && isActive !== '')
     filter.isActive = isActive === 'true';
   if (software)
-    filter.$or = [{ software }, { software: 'all' }];
+    filter.$or = [
+      { software },
+      { software: 'all' },
+      { software: { $exists: false } },
+      { software: null },
+    ];
   if (search.trim())
     filter.name = { $regex: search.trim(), $options: 'i' };
 
