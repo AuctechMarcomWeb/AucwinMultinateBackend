@@ -10,7 +10,7 @@ const PlanSchema = new mongoose.Schema(
 
     planType: {
       type: String,
-      enum: ['Plan', 'Addon'],
+      enum: ['Plan'],
       default: 'Plan',
       required: true,
     },
