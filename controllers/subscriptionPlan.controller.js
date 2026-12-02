@@ -17,6 +17,7 @@ export const getPlans = asyncHandler(async (req, res) => {
     planType,
     billingCycle,
     isActive,
+    software,
     search       = '',
   } = req.query;
 
@@ -25,6 +26,8 @@ export const getPlans = asyncHandler(async (req, res) => {
   if (billingCycle) filter.billingCycle = billingCycle;
   if (isActive !== undefined && isActive !== '')
     filter.isActive = isActive === 'true';
+  if (software)
+    filter.$or = [{ software }, { software: 'all' }];
   if (search.trim())
     filter.name = { $regex: search.trim(), $options: 'i' };
 
@@ -53,6 +56,7 @@ export const createPlan = asyncHandler(async (req, res) => {
   const {
     name, planType = 'Plan', description, price = 0,
     billingCycle = 'Monthly', studentLimit = 0,
+    software = 'all',
     targetSchoolSize = 'Any', setupFee = 0, trialDays = 0,
     yearlyDiscountPercent = 0, features = [], isPopular = false,
     sortOrder = 0, isActive = true,
@@ -64,6 +68,7 @@ export const createPlan = asyncHandler(async (req, res) => {
   const plan = await SubscriptionPlan.create({
     name: name.trim(), planType, description, price: Number(price),
     billingCycle, studentLimit: Number(studentLimit),
+    software,
     targetSchoolSize, setupFee: Number(setupFee),
     trialDays: Number(trialDays),
     yearlyDiscountPercent: Number(yearlyDiscountPercent),
@@ -90,7 +95,7 @@ export const updatePlan = asyncHandler(async (req, res) => {
 
   const ALLOWED = [
     'name', 'planType', 'description', 'price', 'billingCycle',
-    'studentLimit', 'targetSchoolSize', 'setupFee', 'trialDays',
+    'studentLimit', 'software', 'targetSchoolSize', 'setupFee', 'trialDays',
     'yearlyDiscountPercent', 'features', 'isPopular', 'sortOrder', 'isActive',
   ];
   ALLOWED.forEach((k) => { if (req.body[k] !== undefined) plan[k] = req.body[k]; });

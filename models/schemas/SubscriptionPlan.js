@@ -15,6 +15,14 @@ const PlanSchema = new mongoose.Schema(
       required: true,
     },
 
+    // Which software this plan belongs to
+    software: {
+      type: String,
+      enum: ['crm', 'hr', 'school', 'all'],
+      default: 'all',
+      index: true,
+    },
+
     description: { type: String, trim: true },
 
     price: { type: Number, default: 0 },
