@@ -34,6 +34,7 @@ import crmLeadRoutes  from './routes/crmLead.routes.js';
 import uploadRoutes   from './routes/upload.routes.js';
 import faqRoutes      from './routes/faq.routes.js';
 import contactRoutes  from './routes/contact.routes.js';
+import supportRoutes  from './routes/support.routes.js';
 
 /* ================= ROUTES — WORKSPACE (require x-workspace-id) ================= */
 import leadRoutes       from './routes/lead.routes.js';
@@ -107,6 +108,7 @@ app.use('/api/subscriptionPlan', subscriptionPlanRoutes);
 app.use('/api/free-trial-packages', freeTrialRoutes);
 app.use('/api/faq',              faqRoutes);
 app.use('/api/contact',          contactRoutes);
+app.use('/api/support',          supportRoutes);
 
 /* ================= WORKSPACE MIDDLEWARE (resolves x-workspace-id → req.db) ================= */
 app.use(workspaceMiddleware);

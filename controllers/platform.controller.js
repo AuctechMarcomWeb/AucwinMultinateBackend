@@ -216,24 +216,13 @@ export const quickLogin = asyncHandler(async (req, res) => {
   const allowedRoles = ['super_admin', 'admin', 'employee'];
   const role = allowedRoles.includes(targetRole) ? targetRole : 'super_admin';
 
-  // Find user with requested role
-  let targetUser = await User.findOne({ role, is_active: true }).sort({ created_at: 1 });
-
-  // Fallback chain: super_admin → admin → any active user
-  if (!targetUser && role !== 'super_admin')
-    targetUser = await User.findOne({ role: 'super_admin', is_active: true }).sort({ created_at: 1 });
-  if (!targetUser)
-    targetUser = await User.findOne({ is_active: true }).sort({ created_at: 1 });
-  if (!targetUser)
-    targetUser = await User.findOne({ role: 'super_admin' }).sort({ created_at: 1 });
+  // Find user with exactly the requested role — no silent fallback
+  const targetUser = await User.findOne({ role, is_active: true }).sort({ created_at: 1 });
 
   if (!targetUser)
-    return res.status(404).json(new apiResponse(404, null, 'No user found in this workspace. Please create one first.'));
-
-  if (!targetUser.is_active) {
-    targetUser.is_active = true;
-    await targetUser.save();
-  }
+    return res.status(404).json(new apiResponse(404, null,
+      `No active ${role.replace('_', ' ')} found in this workspace.`
+    ));
 
   const token = signToken(targetUser);
 
