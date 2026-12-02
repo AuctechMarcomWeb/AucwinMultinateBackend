@@ -23,7 +23,6 @@ import { initRealtime } from './utils/realtime.js';
 import subscriptionRoutes     from './routes/subscription.routes.js';
 import subscriptionPlanRoutes from './routes/subscriptionPlan.routes.js';
 import freeTrialRoutes        from './routes/freeTrialPackage.routes.js';
-import { getSchools, getSchoolById } from './controllers/subscription.controller.js';
 import { requireMainAuth } from './middleware/mainAuth.js';
 
 /* ================= ROUTES — PUBLIC (no workspace/auth) ================= */
@@ -98,14 +97,12 @@ app.use('/api/webhooks',  webhookRoutes);   // Facebook + website-form webhooks
 app.use('/api/files',     fileRoutes);      // Signed document download links
 app.use('/api/upload',    uploadRoutes);    // Image upload (logo etc.) — NO workspace needed
 
-/* ── Platform / Subscription / Schools — main DB only, NO workspace context ── */
+/* ── Platform / Subscription — main DB only, NO workspace context ── */
 app.use('/api/platform',         platformRoutes);
 app.use('/api/crm-leads',        crmLeadRoutes);
 app.use('/api/subscription',     subscriptionRoutes);
 app.use('/api/subscriptionPlan', subscriptionPlanRoutes);
 app.use('/api/free-trial-packages', freeTrialRoutes);
-app.get('/api/schools',     requireAuth, getSchools);
-app.get('/api/schools/:id', requireAuth, getSchoolById);
 
 /* ================= WORKSPACE MIDDLEWARE (resolves x-workspace-id → req.db) ================= */
 app.use(workspaceMiddleware);

@@ -1,19 +1,44 @@
 import { Router } from 'express';
 import { requireMainAuth } from '../middleware/mainAuth.js';
-import { requireOwner, getCompanies, createCompany, updateCompany, deleteCompany, toggleCompanyStatus, quickLogin } from '../controllers/platform.controller.js';
+import {
+  requireOwner,
+  getCompanies,
+  getCompanyById,
+  createCompany,
+  updateCompany,
+  deleteCompany,
+  toggleCompanyStatus,
+  checkSubdomain,
+  quickLogin,
+  getWorkspaceUsers,
+} from '../controllers/platform.controller.js';
 
 const router = Router();
 
-router.use(requireMainAuth);   // JWT verify (works with or without workspace context)
-router.use(requireOwner);      // is_owner check
+/* ── quick-login & users: auth only, NOT owner-only ── */
+router.post('/companies/:id/quick-login', requireMainAuth, quickLogin);
+router.get('/companies/:id/users',        requireMainAuth, getWorkspaceUsers);
 
-router.get('/',                        getCompanies);
-router.get('/companies',               getCompanies);
-router.post('/',                       createCompany);
-router.post('/companies',              createCompany);
+/* ── All other routes require auth + owner ── */
+router.use(requireMainAuth);
+router.use(requireOwner);
+
+router.get('/',                              getCompanies);
+router.get('/companies',                     getCompanies);
+router.post('/companies',                    createCompany);
+router.post('/',                             createCompany);
+
+/* check-subdomain — before /:id so "check-subdomain" isn't treated as an id */
+router.post('/check-subdomain',              checkSubdomain);
+
+router.get('/companies/:id',                 getCompanyById);
 router.patch('/companies/toggle-status/:id', toggleCompanyStatus);
-router.patch('/:id',                   updateCompany);
-router.delete('/:id',                  deleteCompany);
-router.post('/companies/:id/quick-login', quickLogin);
+router.patch('/companies/:id',               updateCompany);
+router.delete('/companies/:id',              deleteCompany);
+
+/* Legacy short-form routes */
+router.get('/:id',    getCompanyById);
+router.patch('/:id',  updateCompany);
+router.delete('/:id', deleteCompany);
 
 export default router;

@@ -14,11 +14,11 @@ import { seedMastersForWorkspace } from '../utils/masters.js';
 import { getUserModel }            from '../models/tenant/User.model.js';
 import { signToken }               from '../middleware/auth.js';
 
-/** Guard — only the platform owner may manage companies. */
+/** Guard — platform owner OR super_admin can manage companies. */
 export const requireOwner = (req, _res, next) => {
-  if (!req.user || req.user.is_owner !== true)
-    return next(forbidden('Only the owner can manage companies.'));
-  next();
+  if (!req.user) return next(forbidden('Authentication required.'));
+  if (req.user.is_owner === true || req.user.role === 'super_admin') return next();
+  return next(forbidden('Only the owner or super admin can manage companies.'));
 };
 
 // GET /api/platform/companies   OR   GET /api/platform
@@ -147,6 +147,38 @@ export const updateCompany = asyncHandler(async (req, res) => {
   res.json(new apiResponse(200, { id: String(w._id), name: w.name, is_active: w.is_active !== false }));
 });
 
+// GET /api/platform/companies/:id  — single company detail
+export const getCompanyById = asyncHandler(async (req, res) => {
+  const w = await Workspace.findById(idParam(req.params.id)).lean();
+  if (!w) return res.status(404).json(new apiResponse(404, null, 'Company not found'));
+
+  res.json(new apiResponse(200, {
+    id:         String(w._id),
+    _id:        String(w._id),
+    name:       w.name,
+    subdomain:  w.subdomain,
+    software:   w.software || 'crm',
+    is_active:  w.is_active !== false,
+    isActive:   w.is_active !== false,
+    logo:       w.logo  || null,
+    email:      w.email || null,
+    dbUri:      w.dbUri || null,
+    created_at: w.created_at,
+    createdAt:  w.created_at,
+  }));
+});
+
+// POST /api/platform/check-subdomain  — availability check
+export const checkSubdomain = asyncHandler(async (req, res) => {
+  const { subdomain, software = 'crm' } = req.body || {};
+  if (!subdomain || !subdomain.trim())
+    return res.status(400).json(new apiResponse(400, null, 'subdomain is required'));
+
+  const clean = String(subdomain).toLowerCase().trim().replace(/[^a-z0-9-]/g, '-');
+  const exists = await Workspace.exists({ subdomain: clean, software });
+  res.json(new apiResponse(200, { available: !exists }, exists ? 'Subdomain already taken' : 'Subdomain available'));
+});
+
 // DELETE /api/platform/companies/:id
 export const deleteCompany = asyncHandler(async (req, res) => {
   const w = await Workspace.findById(idParam(req.params.id));
@@ -169,35 +201,68 @@ export const toggleCompanyStatus = asyncHandler(async (req, res) => {
 });
 
 // POST /api/platform/companies/:id/quick-login
-// Owner uses this to open a company's CRM directly — returns a short-lived JWT
-// for the workspace super_admin so the browser can auto-login.
+// Body: { role? } — 'super_admin' | 'admin' | 'employee' (default: super_admin)
 export const quickLogin = asyncHandler(async (req, res) => {
   const w = await Workspace.findById(idParam(req.params.id));
-  if (!w)         return res.status(404).json(new apiResponse(404, null, 'Company not found'));
+  if (!w)           return res.status(404).json(new apiResponse(404, null, 'Company not found'));
   if (!w.is_active) return res.status(400).json(new apiResponse(400, null, 'Company is suspended'));
+  if (!w.dbUri)     return res.status(500).json(new apiResponse(500, null, 'Workspace has no database configured'));
 
-  if (!w.dbUri) return res.status(500).json(new apiResponse(500, null, 'Workspace has no database configured'));
-
-  // Connect to workspace DB
   const db = await getTenantDB(w.dbUri);
   registerWorkspaceModels(db, w.software || 'crm');
-
   const User = getUserModel(db);
-  // Find the super_admin of this workspace
-  const superAdmin = await User.findOne({ role: 'super_admin', is_active: true }).sort({ created_at: 1 });
-  if (!superAdmin)
-    return res.status(404).json(new apiResponse(404, null, 'No active super_admin found in this workspace'));
 
-  const token = signToken(superAdmin);
+  const targetRole = req.body?.role || 'super_admin';
+  const allowedRoles = ['super_admin', 'admin', 'employee'];
+  const role = allowedRoles.includes(targetRole) ? targetRole : 'super_admin';
+
+  // Find user with requested role
+  let targetUser = await User.findOne({ role, is_active: true }).sort({ created_at: 1 });
+
+  // Fallback chain: super_admin → admin → any active user
+  if (!targetUser && role !== 'super_admin')
+    targetUser = await User.findOne({ role: 'super_admin', is_active: true }).sort({ created_at: 1 });
+  if (!targetUser)
+    targetUser = await User.findOne({ is_active: true }).sort({ created_at: 1 });
+  if (!targetUser)
+    targetUser = await User.findOne({ role: 'super_admin' }).sort({ created_at: 1 });
+
+  if (!targetUser)
+    return res.status(404).json(new apiResponse(404, null, 'No user found in this workspace. Please create one first.'));
+
+  if (!targetUser.is_active) {
+    targetUser.is_active = true;
+    await targetUser.save();
+  }
+
+  const token = signToken(targetUser);
 
   res.json(new apiResponse(200, {
     token,
     workspace: w.subdomain,
     user: {
-      id:        String(superAdmin._id),
-      email:     superAdmin.email,
-      full_name: superAdmin.full_name,
-      role:      superAdmin.role,
+      id:        String(targetUser._id),
+      email:     targetUser.email,
+      full_name: targetUser.full_name,
+      role:      targetUser.role,
     },
   }, 'Quick-login token generated'));
+});
+
+// GET /api/platform/companies/:id/users  — list workspace users for role selection
+export const getWorkspaceUsers = asyncHandler(async (req, res) => {
+  const w = await Workspace.findById(idParam(req.params.id));
+  if (!w)       return res.status(404).json(new apiResponse(404, null, 'Company not found'));
+  if (!w.dbUri) return res.status(500).json(new apiResponse(500, null, 'Workspace has no database configured'));
+
+  const db = await getTenantDB(w.dbUri);
+  registerWorkspaceModels(db, w.software || 'crm');
+  const User = getUserModel(db);
+
+  const users = await User.find({ is_active: true })
+    .select('full_name email role is_active')
+    .sort({ role: 1, full_name: 1 })
+    .lean();
+
+  res.json(new apiResponse(200, users, 'Users fetched'));
 });

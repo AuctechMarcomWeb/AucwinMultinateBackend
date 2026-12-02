@@ -252,11 +252,11 @@ export const markSubscriptionPaid = asyncHandler(async (req, res) => {
 });
 
 /* ════════════════════════════════════════════════
-   GET /api/schools   (companies list for subscription dropdown)
+   GET /api/platform/companies   (companies list for subscription dropdown)
    Query: isPagination, page, limit, search, isActive
-   Frontend calls: schools?isPagination=false
+   Frontend calls: platform/companies?isPagination=false
 ════════════════════════════════════════════════ */
-export const getSchools = asyncHandler(async (req, res) => {
+export const getCompaniesForDropdown = asyncHandler(async (req, res) => {
   const {
     page         = 1,
     limit        = 50,
@@ -303,9 +303,9 @@ export const getSchools = asyncHandler(async (req, res) => {
 });
 
 /* ════════════════════════════════════════════════
-   GET /api/schools/:id   (single company + stats)
+   GET /api/platform/companies/:id   (single company + stats)
 ════════════════════════════════════════════════ */
-export const getSchoolById = asyncHandler(async (req, res) => {
+export const getCompanyForDropdown = asyncHandler(async (req, res) => {
   const { id } = req.params;
   if (!isValidId(id))
     return res.status(400).json(new apiResponse(400, null, 'Invalid company ID'));

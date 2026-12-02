@@ -54,12 +54,22 @@ export const requireMainAuth = asyncHandler(async (req, res, next) => {
 
   if (subdomain && subdomain !== 'localhost' && subdomain !== 'www') {
     const ws = await Workspace.findOne({ subdomain: subdomain.toLowerCase().trim(), software }).lean();
-    if (!ws) return apiError(res, 404, false, `Workspace '${subdomain}' not found`);
-    if (!ws.is_active) return apiError(res, 403, false, 'Workspace suspended');
-    db = await getTenantDB(ws.dbUri);
-    registerWorkspaceModels(db, ws.software || 'crm');
-    req.workspace = ws;
-    req.db        = db;
+    if (!ws) {
+      // Workspace nahi mila — try without software filter (any software)
+      const wsAny = await Workspace.findOne({ subdomain: subdomain.toLowerCase().trim() }).lean();
+      if (!wsAny) return apiError(res, 404, false, `Workspace '${subdomain}' not found`);
+      if (!wsAny.is_active) return apiError(res, 403, false, 'Workspace suspended');
+      db = await getTenantDB(wsAny.dbUri);
+      registerWorkspaceModels(db, wsAny.software || 'crm');
+      req.workspace = wsAny;
+      req.db        = db;
+    } else {
+      if (!ws.is_active) return apiError(res, 403, false, 'Workspace suspended');
+      db = await getTenantDB(ws.dbUri);
+      registerWorkspaceModels(db, ws.software || 'crm');
+      req.workspace = ws;
+      req.db        = db;
+    }
   } else {
     // No header — try to find workspace from token's sub (user _id in some workspace)
     // This handles cases where frontend doesn't send x-workspace-id header
