@@ -48,6 +48,7 @@ import leadStageRoutes  from './routes/leadStage.routes.js';
 import masterRoutes     from './routes/master.routes.js';
 import chatRoutes       from './routes/chat.routes.js';
 import integrationRoutes from './routes/integration.routes.js';
+import tenantSupportRoutes from './routes/tenantSupport.routes.js';
 
 /* ================= APP SETUP ================= */
 const app = express();
@@ -119,6 +120,7 @@ app.use('/api/auth', authRoutes);          // login, register, forgot-password
 /* ================= PROTECTED ROUTES (workspace + auth required) ================= */
 app.use('/api', requireAuth);
 
+app.use('/api/my-support',   tenantSupportRoutes);  // ← workspace ke users ki support tickets
 app.use('/api/leads',        leadRoutes);
 app.use('/api/clients',      clientRoutes);
 app.use('/api/tasks',        taskRoutes);
