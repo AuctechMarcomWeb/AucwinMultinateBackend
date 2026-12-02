@@ -12,6 +12,7 @@ import {
   quickLogin,
   getWorkspaceUsers,
 } from '../controllers/platform.controller.js';
+import { getPlatformDashboard } from '../controllers/platformDashboard.controller.js';
 
 const router = Router();
 
@@ -23,6 +24,7 @@ router.get('/companies/:id/users',        requireMainAuth, getWorkspaceUsers);
 router.use(requireMainAuth);
 router.use(requireOwner);
 
+router.get('/dashboard',                     getPlatformDashboard);
 router.get('/',                              getCompanies);
 router.get('/companies',                     getCompanies);
 router.post('/companies',                    createCompany);
