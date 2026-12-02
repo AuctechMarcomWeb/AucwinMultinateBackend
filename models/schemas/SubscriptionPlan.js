@@ -1,5 +1,5 @@
 /**
- * SubscriptionPlan — CRM platform level plans & addons.
+ * SubscriptionPlan — CRM platform level plans.
  * Stored in main DB (Workspace registry DB).
  */
 import mongoose from 'mongoose';
@@ -33,19 +33,7 @@ const PlanSchema = new mongoose.Schema(
       default: 'Monthly',
     },
 
-    // User / seat limit (0 = unlimited)
-    studentLimit: { type: Number, default: 0 },
-
-    targetSchoolSize: {
-      type: String,
-      enum: ['Small', 'Medium', 'Large', 'Enterprise', 'Any'],
-      default: 'Any',
-    },
-
-    setupFee:              { type: Number, default: 0 },
     trialDays:             { type: Number, default: 0 },
-    yearlyDiscountPercent: { type: Number, default: 0 },
-
     features: [String],
 
     isPopular:  { type: Boolean, default: false },

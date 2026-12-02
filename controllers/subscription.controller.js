@@ -159,18 +159,7 @@ export const adminAssignPlan = asyncHandler(async (req, res) => {
   if (plan.billingCycle === 'Yearly') endDate.setFullYear(endDate.getFullYear() + 1);
   else                                endDate.setMonth(endDate.getMonth() + 1);
 
-  const existing       = await CompanySubscription.findOne({ workspaceId: tenantId }).lean();
-  const preservedAddons = existing?.currentAddons || [];
-
-  const addonStudentLimit = preservedAddons.reduce(
-    (s, a) => s + (a.studentLimit || 0) * (a.quantity || 1), 0
-  );
-  const addonTotalPrice = preservedAddons.reduce(
-    (s, a) => s + effectiveAddonPrice(a.price, a.billingCycle, plan.billingCycle, a.quantity || 1), 0
-  );
-
-  const finalStudentLimit = plan.studentLimit + addonStudentLimit;
-  const finalAmount       = plan.price + addonTotalPrice;
+  const finalAmount = plan.price;
 
   /* yearly installments */
   let installments = [];
@@ -198,18 +187,17 @@ export const adminAssignPlan = asyncHandler(async (req, res) => {
   const updatePayload = {
     currentPlan: {
       planId: plan._id, name: plan.name, price: plan.price,
-      studentLimit: plan.studentLimit, billingCycle: plan.billingCycle,
+      billingCycle: plan.billingCycle,
       startDate, endDate,
     },
-    totalStudentLimit: finalStudentLimit,
-    totalAmount:       finalAmount,
-    status:            'ACTIVE',
+    totalAmount:  finalAmount,
+    status:       'ACTIVE',
     paidStatus,
-    billingMonth:      billingMonth || null,
-    dueDate:           dueDate ? new Date(dueDate) : null,
-    paymentRef:        paymentRef || null,
+    billingMonth: billingMonth || null,
+    dueDate:      dueDate ? new Date(dueDate) : null,
+    paymentRef:   paymentRef || null,
     installments,
-    isTrial:           false,
+    isTrial:      false,
   };
   if (paidStatus === 'PAID') updatePayload.paidDate = new Date();
 

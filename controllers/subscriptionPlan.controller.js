@@ -60,10 +60,10 @@ export const getPlans = asyncHandler(async (req, res) => {
 export const createPlan = asyncHandler(async (req, res) => {
   const {
     name, planType = 'Plan', description, price = 0,
-    billingCycle = 'Monthly', studentLimit = 0,
+    billingCycle = 'Monthly',
     software = 'all',
-    targetSchoolSize = 'Any', setupFee = 0, trialDays = 0,
-    yearlyDiscountPercent = 0, features = [], isPopular = false,
+    trialDays = 0,
+    features = [], isPopular = false,
     sortOrder = 0, isActive = true,
   } = req.body;
 
@@ -72,11 +72,9 @@ export const createPlan = asyncHandler(async (req, res) => {
 
   const plan = await SubscriptionPlan.create({
     name: name.trim(), planType, description, price: Number(price),
-    billingCycle, studentLimit: Number(studentLimit),
+    billingCycle,
     software,
-    targetSchoolSize, setupFee: Number(setupFee),
     trialDays: Number(trialDays),
-    yearlyDiscountPercent: Number(yearlyDiscountPercent),
     features: Array.isArray(features) ? features : [],
     isPopular: Boolean(isPopular),
     sortOrder: Number(sortOrder),
@@ -100,8 +98,7 @@ export const updatePlan = asyncHandler(async (req, res) => {
 
   const ALLOWED = [
     'name', 'planType', 'description', 'price', 'billingCycle',
-    'studentLimit', 'software', 'targetSchoolSize', 'setupFee', 'trialDays',
-    'yearlyDiscountPercent', 'features', 'isPopular', 'sortOrder', 'isActive',
+    'software', 'trialDays', 'features', 'isPopular', 'sortOrder', 'isActive',
   ];
   ALLOWED.forEach((k) => { if (req.body[k] !== undefined) plan[k] = req.body[k]; });
   await plan.save();
