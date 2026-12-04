@@ -27,6 +27,10 @@ const workspaceSchema = new Schema(
       default: 'crm',
       index: true,
     },
+
+    /* Admin credentials - stored for display purposes only */
+    admin_email:    { type: String, default: null },
+    admin_password: { type: String, default: null }, // Plain text - for display only
   },
   baseOptions(),
 );

@@ -90,7 +90,16 @@ export const createCompany = asyncHandler(async (req, res) => {
 
   // ── Build DB URI — har software ki apni dedicated DB ─────────
   // e.g. acme_crm, acme_hr, acme_school
-  const finalDbUri = db_uri || `${process.env.BASE_DB_URI || 'mongodb://localhost:27017'}/${cleanSub}_${cleanSoftware}`;
+  let finalDbUri = db_uri;
+  if (!finalDbUri) {
+    // Use BASE_DB_URI if set, otherwise extract base from MONGODB_URI
+    let baseUri = process.env.BASE_DB_URI;
+    if (!baseUri) {
+      const mainUri = process.env.MONGODB_URI;
+      baseUri = mainUri.substring(0, mainUri.lastIndexOf('/'));
+    }
+    finalDbUri = `${baseUri}/${cleanSub}_${cleanSoftware}`;
+  }
 
   // ── Create workspace in main DB ──────────────────────────────
   const workspace = await Workspace.create({
@@ -99,6 +108,8 @@ export const createCompany = asyncHandler(async (req, res) => {
     dbUri:     finalDbUri,
     software:  cleanSoftware,
     is_active: true,
+    admin_email:    String(email).trim().toLowerCase(),
+    admin_password: String(password), // Store plain password for display
     ...(req.body.logo ? { logo: req.body.logo } : {}),
   });
 
@@ -152,6 +163,16 @@ export const getCompanyById = asyncHandler(async (req, res) => {
   const w = await Workspace.findById(idParam(req.params.id)).lean();
   if (!w) return res.status(404).json(new apiResponse(404, null, 'Company not found'));
 
+  // Build credentials object if admin credentials exist
+  let credentials = null;
+  if (w.admin_email && w.admin_password) {
+    credentials = {
+      userId: w.admin_email,
+      username: w.admin_email,
+      password: w.admin_password,
+    };
+  }
+
   res.json(new apiResponse(200, {
     id:         String(w._id),
     _id:        String(w._id),
@@ -165,6 +186,7 @@ export const getCompanyById = asyncHandler(async (req, res) => {
     dbUri:      w.dbUri || null,
     created_at: w.created_at,
     createdAt:  w.created_at,
+    credentials: credentials,
   }));
 });
 
