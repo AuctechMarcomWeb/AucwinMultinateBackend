@@ -45,7 +45,9 @@ export const requireMainAuth = asyncHandler(async (req, res, next) => {
     return next();
   }
 
-  // ── 3. No workspace context — resolve workspace from x-workspace-id ──
+  // ── 3. No workspace context — try all active workspaces to find user ──
+  // This handles platform-level routes (crm-leads, platform, etc.) where
+  // x-workspace-id may point to a workspace not in multi-tenant DB
   const subdomain = req.headers['x-workspace-id'];
   const software  = ['crm','hr','school'].includes(req.headers['x-software'])
     ? req.headers['x-software'] : 'crm';
@@ -53,35 +55,43 @@ export const requireMainAuth = asyncHandler(async (req, res, next) => {
   let db;
 
   if (subdomain && subdomain !== 'localhost' && subdomain !== 'www') {
-    const ws = await Workspace.findOne({ subdomain: subdomain.toLowerCase().trim(), software }).lean();
-    if (!ws) {
-      // Workspace nahi mila — try without software filter (any software)
-      const wsAny = await Workspace.findOne({ subdomain: subdomain.toLowerCase().trim() }).lean();
-      if (!wsAny) return apiError(res, 404, false, `Workspace '${subdomain}' not found`);
-      if (!wsAny.is_active) return apiError(res, 403, false, 'Workspace suspended');
-      db = await getTenantDB(wsAny.dbUri);
-      registerWorkspaceModels(db, wsAny.software || 'crm');
-      req.workspace = wsAny;
-      req.db        = db;
-    } else {
-      if (!ws.is_active) return apiError(res, 403, false, 'Workspace suspended');
+    // Try exact subdomain + software match first
+    let ws = await Workspace.findOne({ subdomain: subdomain.toLowerCase().trim(), software }).lean();
+    // Fallback: any software with same subdomain
+    if (!ws) ws = await Workspace.findOne({ subdomain: subdomain.toLowerCase().trim() }).lean();
+
+    if (ws && ws.is_active && ws.dbUri) {
       db = await getTenantDB(ws.dbUri);
       registerWorkspaceModels(db, ws.software || 'crm');
       req.workspace = ws;
-      req.db        = db;
+      req.db = db;
+
+      const User = getUserModel(db);
+      const user = await User.findById(payload.sub).select('-password_hash -reset_token_hash -reset_expires');
+      if (user && user.is_active) {
+        req.user = user;
+        return next();
+      }
     }
-  } else {
-    // No header — try to find workspace from token's sub (user _id in some workspace)
-    // This handles cases where frontend doesn't send x-workspace-id header
-    return apiError(res, 400, false, 'x-workspace-id header required for this endpoint');
   }
 
-  const User = getUserModel(db);
-  const user = await User.findById(payload.sub).select('-password_hash -reset_token_hash -reset_expires');
-  if (!user)                                    return apiError(res, 401, false, 'Invalid token: user not found');
-  if ((user.token_version||0) !== (payload.v||0)) return apiError(res, 401, false, 'Session expired.');
-  if (!user.is_active)                          return apiError(res, 403, false, 'Account deactivated.');
+  // ── 4. Fallback: search ALL active workspaces for this user ──
+  // Handles cases where frontend sends wrong/no x-workspace-id
+  const workspaces = await Workspace.find({ is_active: true, dbUri: { $exists: true, $ne: null } }).lean();
+  for (const ws of workspaces) {
+    try {
+      const wsDb = await getTenantDB(ws.dbUri);
+      registerWorkspaceModels(wsDb, ws.software || 'crm');
+      const User = getUserModel(wsDb);
+      const user = await User.findById(payload.sub).select('-password_hash -reset_token_hash -reset_expires');
+      if (!user || !user.is_active) continue;
+      if ((user.token_version||0) !== (payload.v||0)) continue;
+      req.user = user;
+      req.db   = wsDb;
+      req.workspace = ws;
+      return next();
+    } catch { /* skip unavailable workspace */ }
+  }
 
-  req.user = user;
-  next();
+  return apiError(res, 401, false, 'Invalid token: user not found in any workspace');
 });
