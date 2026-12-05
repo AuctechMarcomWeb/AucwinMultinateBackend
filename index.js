@@ -49,6 +49,7 @@ import masterRoutes     from './routes/master.routes.js';
 import chatRoutes       from './routes/chat.routes.js';
 import integrationRoutes from './routes/integration.routes.js';
 import tenantSupportRoutes from './routes/tenantSupport.routes.js';
+import dataSourceRoutes from './routes/dataSource.routes.js';
 
 /* ================= APP SETUP ================= */
 const app = express();
@@ -132,6 +133,7 @@ app.use('/api',              leadStageRoutes);
 app.use('/api',              masterRoutes);
 app.use('/api/chat',         chatRoutes);
 app.use('/api/integrations', integrationRoutes);
+app.use('/api/data-sources', dataSourceRoutes);   // ← Admin data sources analytics
 
 /* ================= FALLBACK ================= */
 app.use('/api', (_req, res) => res.status(404).json({ statusCode: 404, success: false, message: 'Not found', data: null }));

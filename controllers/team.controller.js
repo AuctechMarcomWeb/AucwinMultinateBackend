@@ -257,6 +257,109 @@ export const getCallsReport = asyncHandler(async (req, res) => {
   res.json(new apiResponse(200, { rows, total, page, pageSize, pages: Math.max(1, Math.ceil(total / pageSize)) }));
 });
 
+// GET /api/reports/my-calls - User's own call log
+export const getMyCalls = asyncHandler(async (req, res) => {
+  const Lead     = getLeadModel(req.db);
+  const Client   = getClientModel(req.db);
+  const Activity = getActivityModel(req.db);
+  
+  const start = new Date(String(req.query.from || ''));
+  const end = new Date(String(req.query.to || ''));
+  if (Number.isNaN(+start) || Number.isNaN(+end) || start > end || +end - +start > 366 * 86400000) {
+    return res.status(400).json(new apiResponse(400, null, 'Select a valid date range of up to 366 days.'));
+  }
+  
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize, 10) || 20));
+  
+  const base = {
+    workspace_id: req.user.workspace_id,
+    user_id: req.user._id,
+    type: 'call',
+    created_at: { $gte: start, $lte: end },
+  };
+  
+  // Totals across all my calls in the range
+  const forTotals = await Activity.find(base).select('metadata').lean();
+  let answered = 0;
+  let notAnswered = 0;
+  let talk = 0;
+  for (const c of forTotals) {
+    const o = c.metadata?.outcome;
+    if (o === 'answered') {
+      answered++;
+      talk += Number(c.metadata?.duration_seconds) || 0;
+    } else if (o === 'not_answered') notAnswered++;
+  }
+  
+  const and = [base];
+  const type = String(req.query.type || '').toLowerCase();
+  if (type === 'lead') and.push({ lead_id: { $ne: null } });
+  else if (type === 'customer') and.push({ client_id: { $ne: null } });
+  
+  const outcome = String(req.query.outcome || '').toLowerCase();
+  if (outcome === 'answered' || outcome === 'not_answered') {
+    and.push({ 'metadata.outcome': outcome });
+  } else if (outcome === 'none') {
+    and.push({ $or: [{ 'metadata.outcome': null }, { 'metadata.outcome': { $exists: false } }] });
+  }
+  
+  const q = String(req.query.q || '').trim();
+  if (q) {
+    const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const [leadsM, clientsM] = await Promise.all([
+      Lead.find({ workspace_id: req.user.workspace_id, name: rx }).select('_id').lean(),
+      Client.find({ workspace_id: req.user.workspace_id, name: rx }).select('_id').lean(),
+    ]);
+    and.push({
+      $or: [
+        { lead_id: { $in: leadsM.map((l) => l._id) } },
+        { client_id: { $in: clientsM.map((c) => c._id) } },
+      ],
+    });
+  }
+  
+  const match = { $and: and };
+  const total = await Activity.countDocuments(match);
+  const docs = await Activity.find(match)
+    .select('user_id created_at lead_id client_id metadata')
+    .sort({ created_at: -1 })
+    .skip((page - 1) * pageSize)
+    .limit(pageSize)
+    .lean();
+  
+  const lids = docs.map((d) => d.lead_id).filter(Boolean);
+  const cids = docs.map((d) => d.client_id).filter(Boolean);
+  const [leads, clients] = await Promise.all([
+    lids.length ? Lead.find({ _id: { $in: lids } }).select('name').lean() : [],
+    cids.length ? Client.find({ _id: { $in: cids } }).select('name').lean() : [],
+  ]);
+  
+  const lMap = Object.fromEntries(leads.map((l) => [String(l._id), l.name]));
+  const cMap = Object.fromEntries(clients.map((c) => [String(c._id), c.name]));
+  
+  const rows = docs.map((d) => ({
+    id: d._id,
+    created_at: d.created_at,
+    type: d.lead_id ? 'lead' : d.client_id ? 'customer' : 'general',
+    lead_name: d.lead_id ? lMap[String(d.lead_id)] : null,
+    customer_name: d.client_id ? cMap[String(d.client_id)] : null,
+    outcome: d.metadata?.outcome || null,
+    duration_seconds: d.metadata?.duration_seconds || null,
+    notes: d.metadata?.notes || null,
+  }));
+  
+  res.json(new apiResponse(200, {
+    rows,
+    page,
+    pageSize,
+    total,
+    answered,
+    not_answered: notAnswered,
+    talk_time_seconds: talk,
+  }));
+});
+
 export const getEmployeePerformance = asyncHandler(async (req, res) => {
   const u        = req.user;
   const User     = getUserModel(req.db);

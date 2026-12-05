@@ -17,6 +17,7 @@ router.delete('/profiles/:id',        ctrl.deleteProfile);
 // Reports
 router.get('/reports/agent-outreach', ctrl.getAgentOutreach);
 router.get('/reports/calls',          ctrl.getCallsReport);
+router.get('/reports/my-calls',       ctrl.getMyCalls);        // ← User's own calls
 router.get('/employee-performance',   ctrl.getEmployeePerformance);
 
 export default router;
