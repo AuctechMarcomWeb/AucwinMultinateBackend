@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import config from '../config/index.js';
 import { getUserModel } from '../models/tenant/User.model.js';
 import Workspace        from '../models/schemas/Workspace.js';
+import PlatformUser     from '../models/schemas/PlatformUser.js';
 import { signToken }    from '../middleware/auth.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { apiResponse }  from '../utils/apiResponse.js';
@@ -21,6 +22,13 @@ function tooManyAttempts(key, max = 10, windowMs = 15 * 60_000) {
 
 // GET /api/auth/me
 export const getMe = asyncHandler(async (req, res) => {
+  // If this is a platform user (from mainAuth middleware)
+  if (req.isPlatformUser) {
+    const user = await PlatformUser.findById(req.user._id);
+    return res.json(new apiResponse(200, json(user)));
+  }
+  
+  // Regular workspace user
   const User = getUserModel(req.db);
   const user = await User.findById(req.user._id).populate({ path: 'department', select: 'name' });
   res.json(new apiResponse(200, json(user)));
@@ -28,12 +36,32 @@ export const getMe = asyncHandler(async (req, res) => {
 
 // POST /api/auth/login  { email, password }
 export const login = asyncHandler(async (req, res) => {
-  if (!req.db) return apiError(res, 400, false, 'Workspace not found. Send x-workspace-id header.');
-  const User = getUserModel(req.db);
   const email    = String(req.body.email    || '').trim().toLowerCase();
   const password = String(req.body.password || '');
   if (!email || !password) return apiError(res, 400, false, 'Email and password are required.');
   if (tooManyAttempts(`${req.ip}:${email}`)) return apiError(res, 429, false, 'Too many attempts. Wait a few minutes and try again.');
+
+  // Check if this is a platform admin login (no workspace context OR x-workspace-id: 'platform')
+  const workspaceId = req.headers['x-workspace-id'];
+  if (!req.db || workspaceId === 'platform') {
+    // Try platform user login
+    const platformUser = await PlatformUser.findOne({ email });
+    if (platformUser && (await bcrypt.compare(password, platformUser.password_hash))) {
+      if (!platformUser.is_active) {
+        return apiError(res, 403, false, 'Your account has been deactivated. Contact your administrator.');
+      }
+      const profile = await PlatformUser.findById(platformUser._id);
+      return res.json(new apiResponse(200, { token: signToken(platformUser), user: json(profile) }, 'Login successful'));
+    }
+    
+    // If no workspace and platform user not found
+    if (!req.db) {
+      return apiError(res, 401, false, 'Invalid login credentials');
+    }
+  }
+
+  // Regular workspace user login
+  const User = getUserModel(req.db);
   const user = await User.findOne({ email });
   if (!user || !(await bcrypt.compare(password, user.password_hash))) return apiError(res, 401, false, 'Invalid login credentials');
   if (!user.is_active) return apiError(res, 403, false, 'Your account has been deactivated. Contact your administrator.');

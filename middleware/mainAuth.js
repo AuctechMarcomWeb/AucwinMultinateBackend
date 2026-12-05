@@ -12,6 +12,7 @@
 import jwt              from 'jsonwebtoken';
 import config           from '../config/index.js';
 import Workspace        from '../models/schemas/Workspace.js';
+import PlatformUser     from '../models/schemas/PlatformUser.js';
 import { getUserModel } from '../models/tenant/User.model.js';
 import { signToken }    from './auth.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -34,7 +35,37 @@ export const requireMainAuth = asyncHandler(async (req, res, next) => {
     return apiError(res, 401, false, 'Session expired. Please sign in again.');
   }
 
-  // ── 2. If workspaceMiddleware already ran, use req.db ─────────
+  // ── 2. Check PlatformUser in main DB first (for CRM Management System) ───
+  try {
+    const platformUser = await PlatformUser.findById(payload.sub).select('-password_hash');
+    if (platformUser && platformUser.is_active) {
+      if ((platformUser.token_version || 0) === (payload.v || 0)) {
+        req.user = platformUser;
+        req.isPlatformUser = true;
+        return next();
+      }
+    }
+  } catch (err) {
+    // Continue to workspace user check if platform user not found
+    console.log('Platform user check failed:', err.message);
+  }
+
+  // ── 2. Check PlatformUser in main DB first (for CRM Management System) ───
+  try {
+    const platformUser = await PlatformUser.findById(payload.sub).select('-password_hash');
+    if (platformUser && platformUser.is_active) {
+      if ((platformUser.token_version || 0) === (payload.v || 0)) {
+        req.user = platformUser;
+        req.isPlatformUser = true;
+        return next();
+      }
+    }
+  } catch (err) {
+    // Continue to workspace user check if platform user not found
+    console.log('Platform user check failed:', err.message);
+  }
+
+  // ── 3. If workspaceMiddleware already ran, use req.db ─────────
   if (req.db) {
     const User = getUserModel(req.db);
     const user = await User.findById(payload.sub).select('-password_hash -reset_token_hash -reset_expires');
@@ -45,7 +76,7 @@ export const requireMainAuth = asyncHandler(async (req, res, next) => {
     return next();
   }
 
-  // ── 3. No workspace context — try all active workspaces to find user ──
+  // ── 4. No workspace context — try all active workspaces to find user ──
   // This handles platform-level routes (crm-leads, platform, etc.) where
   // x-workspace-id may point to a workspace not in multi-tenant DB
   const subdomain = req.headers['x-workspace-id'];
@@ -75,7 +106,7 @@ export const requireMainAuth = asyncHandler(async (req, res, next) => {
     }
   }
 
-  // ── 4. Fallback: search ALL active workspaces for this user ──
+  // ── 5. Fallback: search ALL active workspaces for this user ──
   // Handles cases where frontend sends wrong/no x-workspace-id
   const workspaces = await Workspace.find({ is_active: true, dbUri: { $exists: true, $ne: null } }).lean();
   for (const ws of workspaces) {

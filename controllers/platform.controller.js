@@ -53,7 +53,9 @@ export const getCompanies = asyncHandler(async (req, res) => {
     created_at: w.created_at,
     createdAt:  w.created_at,
     email:      w.email || null,
+    admin_email: w.admin_email || null,
     logo:       w.logo  || null,
+    dbUri:      w.dbUri || null,
   }));
 
   res.json(new apiResponse(200, usePagination
@@ -70,7 +72,7 @@ export const createCompany = asyncHandler(async (req, res) => {
   if (!company_name || !subdomain)
     return res.status(400).json(new apiResponse(400, null, 'company_name and subdomain are required'));
 
-  const cleanSub = String(subdomain).toLowerCase().trim().replace(/[^a-z0-9-]/g, '-');
+  const cleanSub = String(subdomain).toLowerCase().trim().replace(/[^a-z0-9]/g, '');
 
   // Which software — crm | hr | school (default crm)
   const cleanSoftware = ['crm', 'hr', 'school'].includes(software) ? software : 'crm';
@@ -88,8 +90,8 @@ export const createCompany = asyncHandler(async (req, res) => {
   if (!password || String(password).length < 8)
     return res.status(400).json(new apiResponse(400, null, 'Admin password must be at least 8 characters'));
 
-  // ── Build DB URI — har software ki apni dedicated DB ─────────
-  // e.g. acme_crm, acme_hr, acme_school
+  // ── Build DB URI — subdomain = database name (no suffix) ─────────
+  // e.g. aucwincrm, testapp, mycompany
   let finalDbUri = db_uri;
   if (!finalDbUri) {
     // Use BASE_DB_URI if set, otherwise extract base from MONGODB_URI
@@ -98,7 +100,8 @@ export const createCompany = asyncHandler(async (req, res) => {
       const mainUri = process.env.MONGODB_URI;
       baseUri = mainUri.substring(0, mainUri.lastIndexOf('/'));
     }
-    finalDbUri = `${baseUri}/${cleanSub}_${cleanSoftware}`;
+    // Database name = subdomain only (no software suffix)
+    finalDbUri = `${baseUri}/${cleanSub}`;
   }
 
   // ── Create workspace in main DB ──────────────────────────────
@@ -154,6 +157,7 @@ export const updateCompany = asyncHandler(async (req, res) => {
   if (typeof req.body.name === 'string' && req.body.name.trim()) w.name = req.body.name.trim();
   if (typeof req.body.is_active === 'boolean') w.is_active = req.body.is_active;
   if (typeof req.body.logo === 'string') w.logo = req.body.logo;
+  if (typeof req.body.db_uri === 'string' && req.body.db_uri.trim()) w.dbUri = req.body.db_uri.trim();
   await w.save();
   res.json(new apiResponse(200, { id: String(w._id), name: w.name, is_active: w.is_active !== false }));
 });

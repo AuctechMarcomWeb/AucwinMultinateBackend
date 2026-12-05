@@ -29,6 +29,7 @@ import { requireMainAuth } from './middleware/mainAuth.js';
 import webhookRoutes  from './routes/webhook.routes.js';
 import fileRoutes     from './routes/file.routes.js';
 import authRoutes     from './routes/auth.routes.js';
+import platformAuthRoutes from './routes/platformAuth.routes.js';
 import platformRoutes from './routes/platform.routes.js';
 import crmLeadRoutes  from './routes/crmLead.routes.js';
 import uploadRoutes   from './routes/upload.routes.js';
@@ -101,6 +102,9 @@ app.get('/api/health', (_req, res) => res.json({ ok: true, time: new Date().toIS
 app.use('/api/webhooks',  webhookRoutes);   // Facebook + website-form webhooks
 app.use('/api/files',     fileRoutes);      // Signed document download links
 app.use('/api/upload',    uploadRoutes);    // Image upload (logo etc.) — NO workspace needed
+
+/* ── Platform Auth (main DB only, NO workspace context) ── */
+app.use('/api/platform-auth', platformAuthRoutes);
 
 /* ── Platform / Subscription — main DB only, NO workspace context ── */
 app.use('/api/platform',         platformRoutes);
