@@ -44,6 +44,80 @@ export function searchFilter(search, fields) {
   return { $or: fields.map((f) => ({ [f]: re })) };
 }
 
+// ── Centralized filter builder (for consistency across list/bulk ops) ────────
+const NO_PHONE = {
+  $or: [
+    { phone_digits: { $in: [null, ''] } },
+    { phone_digits: { $exists: false } },
+  ],
+};
+const NO_EMAIL = {
+  $or: [{ email: { $in: [null, ''] } }, { email: { $exists: false } }],
+};
+const truthy = (v) => v === true || v === '1' || v === 'true';
+
+export function buildLeadAnd(user, p = {}) {
+  const and = [
+    scopeFilter(user),
+    searchFilter(p.search, ['name', 'email', 'phone', 'company']),
+  ];
+  if (p.status) and.push({ status: p.status });
+  if (p.source) and.push({ source: p.source });
+  if (p.source_dataset) and.push({ source_dataset: p.source_dataset });
+  if (truthy(p.no_phone)) and.push(NO_PHONE);
+  if (truthy(p.no_email)) and.push(NO_EMAIL);
+  if (truthy(p.has_phone))
+    and.push({ phone_digits: { $nin: [null, ''], $exists: true } });
+  if (truthy(p.has_email))
+    and.push({ email: { $nin: [null, ''], $exists: true } });
+  if (truthy(p.never_contacted)) and.push({ last_contacted_at: null });
+  if (truthy(p.contacted)) and.push({ last_contacted_at: { $ne: null } });
+  if (truthy(p.converted)) and.push({ converted_client_id: { $ne: null } });
+  if (p.created_by) {
+    const cid = oid(p.created_by);
+    if (cid) and.push({ created_by: cid });
+  }
+  // Date range
+  const df = p.date_from ? new Date(p.date_from) : null;
+  if (df && !Number.isNaN(+df)) and.push({ created_at: { $gte: df } });
+  const dt = p.date_to ? new Date(p.date_to) : null;
+  if (dt && !Number.isNaN(+dt)) {
+    dt.setHours(23, 59, 59, 999);
+    and.push({ created_at: { $lte: dt } });
+  }
+  // Updated range
+  const uf = p.updated_from ? new Date(p.updated_from) : null;
+  if (uf && !Number.isNaN(+uf)) and.push({ updated_at: { $gte: uf } });
+  const ut = p.updated_to ? new Date(p.updated_to) : null;
+  if (ut && !Number.isNaN(+ut)) {
+    ut.setHours(23, 59, 59, 999);
+    and.push({ updated_at: { $lte: ut } });
+  }
+  // Value range
+  if (
+    p.min_value !== undefined &&
+    p.min_value !== '' &&
+    !Number.isNaN(Number(p.min_value))
+  )
+    and.push({ estimated_value: { $gte: Number(p.min_value) } });
+  if (
+    p.max_value !== undefined &&
+    p.max_value !== '' &&
+    !Number.isNaN(Number(p.max_value))
+  )
+    and.push({ estimated_value: { $lte: Number(p.max_value) } });
+  // Assignment
+  if (p.assigned_to === 'unassigned') {
+    and.push({ assigned_to: null });
+  } else if (p.assigned_to) {
+    const aid = oid(p.assigned_to);
+    and.push({
+      $or: [{ assigned_to: aid }, { shared_with: aid }, { created_by: aid }],
+    });
+  }
+  return and;
+}
+
 function clean(body, u) {
   const d = blankToNull(pick(body, [...FIELDS, 'department_id']), TEXT);
   if (!isSuper(u)) delete d.department_id;
@@ -89,17 +163,18 @@ export const getLeads = asyncHandler(async (req, res) => {
   const q = req.query;
   const page = Math.max(0, Number(q.page) || 0);
   const size = Math.min(500, Math.max(1, Number(q.pageSize) || 25));
-  const and = [scopeFilter(req.user), searchFilter(q.search, ['name','email','phone','company'])];
-  if (q.status) and.push({ status: q.status });
-  if (q.source) and.push({ source: q.source });
-  if (q.source_dataset) and.push({ source_dataset: q.source_dataset });
-  if (q.assigned_to === 'unassigned') and.push({ assigned_to: null });
-  else if (q.assigned_to) { const aid = oid(q.assigned_to); and.push({ $or: [{ assigned_to: aid }, { shared_with: aid }, { created_by: aid }] }); }
+  const and = buildLeadAnd(req.user, q);
   const filter = { $and: and };
   const sortField = SORTABLE.includes(q.sort) ? q.sort : 'created_at';
   const [rows, count] = await Promise.all([
-    Lead.find(filter).sort({ [sortField]: q.dir === 'asc' ? 1 : -1, _id: -1 }).skip(page * size).limit(size).populate(ASSIGNEE).populate(SHARED),
-    Lead.countDocuments(filter),
+    Lead.find(filter)
+      .sort({ [sortField]: q.dir === 'asc' ? 1 : -1, _id: -1 })
+      .skip(page * size)
+      .limit(size)
+      .select('-notes -address')
+      .populate(ASSIGNEE)
+      .populate(SHARED),
+    page === 0 ? Lead.countDocuments(filter) : Promise.resolve(undefined),
   ]);
   res.json(new apiResponse(200, { rows: rows.map(json), count }));
 });
@@ -117,19 +192,16 @@ export const bulkAssign = asyncHandler(async (req, res) => {
   if (!target) return res.status(400).json(new apiResponse(400, null, 'Pick an agent to assign to.'));
   if (mode !== 'transfer' && mode !== 'share') return res.status(400).json(new apiResponse(400, null, 'Invalid assign mode.'));
   if (!(await canAssignTo(req.db, req.user, target))) return res.status(403).json(new apiResponse(403, null, 'You cannot assign leads to that person.'));
-  const and = [scopeFilter(req.user)];
+  
+  let and;
   if (all) {
-    and.push(searchFilter(f.search, ['name','email','phone','company']));
-    if (f.status) and.push({ status: f.status });
-    if (f.source) and.push({ source: f.source });
-    if (f.source_dataset) and.push({ source_dataset: f.source_dataset });
-    if (f.assigned_to === 'unassigned') and.push({ assigned_to: null });
-    else if (f.assigned_to) { const aid = oid(f.assigned_to); and.push({ $or: [{ assigned_to: aid }, { shared_with: aid }, { created_by: aid }] }); }
+    and = buildLeadAnd(req.user, f);
   } else {
     const list = (Array.isArray(ids) ? ids : []).map(oid).filter(Boolean);
     if (!list.length) return res.status(400).json(new apiResponse(400, null, 'No leads selected.'));
-    and.push({ _id: { $in: list } });
+    and = [scopeFilter(req.user), { _id: { $in: list } }];
   }
+  
   let result;
   if (mode === 'transfer') {
     result = await Lead.updateMany({ $and: and }, { $set: { assigned_to: target }, $pull: { shared_with: target } });
@@ -140,6 +212,24 @@ export const bulkAssign = asyncHandler(async (req, res) => {
   }
   emitChange('leads');
   res.json(new apiResponse(200, { modified: result.modifiedCount ?? 0 }));
+});
+
+export const bulkDeleteLeads = asyncHandler(async (req, res) => {
+  const Lead = getLeadModel(req.db);
+  const { ids, all, filter: f = {} } = req.body || {};
+  
+  let and;
+  if (all) {
+    and = buildLeadAnd(req.user, f);
+  } else {
+    const list = (Array.isArray(ids) ? ids : []).map(oid).filter(Boolean);
+    if (!list.length) return res.status(400).json(new apiResponse(400, null, 'No leads selected.'));
+    and = [scopeFilter(req.user), { _id: { $in: list } }];
+  }
+  
+  const result = await Lead.deleteMany({ $and: and });
+  emitChange('leads');
+  res.json(new apiResponse(200, { ok: true, deleted: result.deletedCount ?? 0 }));
 });
 
 export const importLeads = asyncHandler(async (req, res) => {
