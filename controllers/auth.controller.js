@@ -31,7 +31,29 @@ export const getMe = asyncHandler(async (req, res) => {
   // Regular workspace user
   const User = getUserModel(req.db);
   const user = await User.findById(req.user._id).populate({ path: 'department', select: 'name' });
-  res.json(new apiResponse(200, json(user)));
+  
+  // Add workspace info (logo, name, subdomain)
+  let workspaceInfo = null;
+  if (req.workspace) {
+    const workspace = await Workspace.findById(req.workspace._id)
+      .select('name logo subdomain software')
+      .lean();
+    if (workspace) {
+      workspaceInfo = {
+        name: workspace.name,
+        logo: workspace.logo,
+        subdomain: workspace.subdomain,
+        software: workspace.software
+      };
+    }
+  }
+  
+  const userData = json(user);
+  if (workspaceInfo) {
+    userData.workspace = workspaceInfo;
+  }
+  
+  res.json(new apiResponse(200, userData));
 });
 
 // POST /api/auth/login  { email, password }
