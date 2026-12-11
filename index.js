@@ -117,6 +117,15 @@ app.use('/api/contact',          contactRoutes);
 app.use('/api/support',          supportRoutes);
 
 /* ================= WORKSPACE MIDDLEWARE (resolves x-workspace-id → req.db) ================= */
+// Note: Some auth routes need to be BEFORE workspace middleware
+// because they search across ALL workspaces
+
+/* ── Auth routes that DON'T need workspace context (search all workspaces) ── */
+import { checkEmail, loginAuto } from './controllers/auth.controller.js';
+app.post('/api/auth/check-email', checkEmail);  // Public: searches all workspaces
+app.post('/api/auth/login-auto', loginAuto);    // Public: auto-detects workspace
+
+/* Now apply workspace middleware for routes that need a specific workspace */
 app.use(workspaceMiddleware);
 
 /* ================= AUTH ================= */
