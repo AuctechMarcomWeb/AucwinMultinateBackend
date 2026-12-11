@@ -121,8 +121,9 @@ app.use('/api/support',          supportRoutes);
 // because they search across ALL workspaces
 
 /* ── Auth routes that DON'T need workspace context (search all workspaces) ── */
-import { checkEmail, loginAuto } from './controllers/auth.controller.js';
+import { checkEmail, checkEmailAvailability, loginAuto } from './controllers/auth.controller.js';
 app.post('/api/auth/check-email', checkEmail);  // Public: searches all workspaces
+app.post('/api/auth/check-email-availability', checkEmailAvailability);  // Public: check if email exists
 app.post('/api/auth/login-auto', loginAuto);    // Public: auto-detects workspace
 
 /* Now apply workspace middleware for routes that need a specific workspace */
