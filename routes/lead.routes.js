@@ -6,6 +6,7 @@ const router = Router();
 router.get('/',              ctrl.getLeads);
 router.get('/export',        ctrl.exportLeads);
 router.post('/bulk-assign',  ctrl.bulkAssign);
+router.post('/bulk-delete',  ctrl.bulkDeleteLeads);
 router.post('/import',       ctrl.importLeads);
 router.get('/:id',           ctrl.getLeadById);
 router.post('/',             ctrl.createLead);
