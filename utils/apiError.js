@@ -1,2 +1,2 @@
-export const apiError = (res, statusCode, status, message) =>
-  res.status(statusCode).json({ status, message });
+export const apiError = (res, statusCode, success, message) =>
+  res.status(statusCode).json({ success, message });
