@@ -15,6 +15,7 @@ import { bad, forbidden, notFound, idParam, oid, pick, sameId, json } from '../u
 import { isAdmin, isSuper, scopeFilter, requireAdmin, requireSuper, visibleIds } from '../services/access.service.js';
 import { ensureDefaultChannels } from '../utils/channels.js';
 import { emitChange } from '../utils/realtime.js';
+import { checkEmailAvailability, registerEmail, deactivateEmail, updateEmailRegistry, changeEmail } from '../utils/emailRegistry.js';
 
 export function profileScope(u) {
   const ws = { workspace_id: u.workspace_id };
@@ -59,19 +60,62 @@ export const createProfile = asyncHandler(async (req, res) => {
   const phone     = req.body.phone ? String(req.body.phone).trim() : null;
   const role      = String(req.body.role || 'employee');
   let department_id = oid(req.body.department_id);
+  
   if (!EMAIL_RE.test(email)) return res.status(400).json(new apiResponse(400, null, 'Valid email required'));
   if (password.length < 8) return res.status(400).json(new apiResponse(400, null, 'Password must be at least 8 characters'));
   if (!full_name) return res.status(400).json(new apiResponse(400, null, 'Full name required'));
   if (!ENUMS.role.includes(role)) return res.status(400).json(new apiResponse(400, null, 'Invalid role'));
+  
   if (me.role === 'admin') {
     if (role === 'super_admin') return res.status(403).json(new apiResponse(403, null, 'Admins cannot create super admins'));
     department_id = me.department_id || null;
   }
+  
   if (department_id && !(await Department.exists({ _id: department_id, workspace_id: me.workspace_id })))
     return res.status(400).json(new apiResponse(400, null, 'Department not found'));
+  
+  // 🔥 CHECK GLOBAL EMAIL AVAILABILITY
+  const emailCheck = await checkEmailAvailability(email);
+  if (!emailCheck.available) {
+    return res.status(400).json(new apiResponse(
+      400, 
+      null, 
+      `This email is already registered to ${emailCheck.workspace.name}. Each email can only be used by one company.`
+    ));
+  }
+  
+  // Check in current workspace (double-check)
   if (await User.exists({ email }))
     return res.status(400).json(new apiResponse(400, null, 'A user with this email address has already been registered'));
-  const u = await User.create({ workspace_id: me.workspace_id, email, password_hash: await bcrypt.hash(password, 10), full_name, phone, role, department_id, manager_id: me._id, designation: String(req.body.designation || '').trim() || null });
+  
+  // Create user
+  const u = await User.create({ 
+    workspace_id: me.workspace_id, 
+    email, 
+    password_hash: await bcrypt.hash(password, 10), 
+    full_name, 
+    phone, 
+    role, 
+    department_id, 
+    manager_id: me._id, 
+    designation: String(req.body.designation || '').trim() || null 
+  });
+  
+  // 🔥 REGISTER EMAIL IN CENTRAL REGISTRY
+  try {
+    await registerEmail({
+      email,
+      workspace_id: me.workspace_id,
+      subdomain: req.workspace?.subdomain || 'unknown',
+      software: req.workspace?.software || 'crm',
+      user_id: String(u._id),
+      full_name: u.full_name,
+      role: u.role
+    });
+  } catch (err) {
+    console.error('Failed to register email in registry:', err);
+    // Don't fail the request, but log the error
+  }
   await ensureDefaultChannels(req.db, me.workspace_id);
   emitChange('profiles');
   emitChange('chat_channels');
@@ -87,6 +131,8 @@ export const updateProfile = asyncHandler(async (req, res) => {
   const adminOfDept = me.role === 'admin' && target.department_id && sameId(target.department_id, me.department_id);
   if (!self && !isSuper(me) && !adminOfDept) return res.status(403).json(new apiResponse(403, null, 'Forbidden'));
   const patch = pick(req.body, ['full_name','phone','avatar_url','role','department_id','designation','is_active']);
+  
+  // 🔥 HANDLE EMAIL CHANGE
   if (req.body.email !== undefined) {
     const email = String(req.body.email || '').trim().toLowerCase();
     if (email !== target.email) {
@@ -99,9 +145,36 @@ export const updateProfile = asyncHandler(async (req, res) => {
         if (!isSuper(me) && !ownEmployee) return res.status(403).json(new apiResponse(403, null, "You cannot change this person's email."));
       }
       if (await User.exists({ email, _id: { $ne: target._id } })) return res.status(400).json(new apiResponse(400, null, 'Another account already uses this email.'));
+      
+      // 🔥 CHECK GLOBAL EMAIL AVAILABILITY
+      const emailCheck = await checkEmailAvailability(email);
+      if (!emailCheck.available) {
+        return res.status(400).json(new apiResponse(
+          400, 
+          null, 
+          `This email is already registered to ${emailCheck.workspace.name}. Each email can only be used by one company.`
+        ));
+      }
+      
+      // 🔥 HANDLE EMAIL CHANGE IN REGISTRY
+      try {
+        await changeEmail(target.email, email, {
+          email,
+          workspace_id: me.workspace_id,
+          subdomain: req.workspace?.subdomain || 'unknown',
+          software: req.workspace?.software || 'crm',
+          user_id: String(target._id),
+          full_name: target.full_name,
+          role: target.role
+        });
+      } catch (err) {
+        console.error('Failed to change email in registry:', err);
+      }
+      
       patch.email = email;
     }
   }
+  
   if ('role' in patch && patch.role !== target.role) {
     if (!isSuper(me)) return res.status(403).json(new apiResponse(403, null, 'Only a super admin can change roles'));
     if (!ENUMS.role.includes(patch.role)) return res.status(400).json(new apiResponse(400, null, 'Invalid role'));
@@ -113,18 +186,47 @@ export const updateProfile = asyncHandler(async (req, res) => {
       if (me.role === 'admin' && !sameId(patch.department_id, me.department_id)) return res.status(403).json(new apiResponse(403, null, 'Admins can only keep people in their own department'));
     }
   }
+  
+  // 🔥 HANDLE ACTIVATION/DEACTIVATION
   if ('is_active' in patch && Boolean(patch.is_active) !== target.is_active) {
     if (!isAdmin(me)) return res.status(403).json(new apiResponse(403, null, 'You cannot activate/deactivate accounts'));
     if (self) return res.status(403).json(new apiResponse(403, null, 'You cannot deactivate your own account'));
     patch.is_active = Boolean(patch.is_active);
+    
+    // 🔥 UPDATE REGISTRY ON DEACTIVATION/ACTIVATION
+    try {
+      if (patch.is_active === false) {
+        await deactivateEmail(target.email);
+      } else {
+        await updateEmailRegistry(target.email, { is_active: true });
+      }
+    } catch (err) {
+      console.error('Failed to update email registry on activation/deactivation:', err);
+    }
   }
+  
   if (me.role === 'admin' && patch.role === 'super_admin') return res.status(403).json(new apiResponse(403, null, 'Admins cannot promote to super admin'));
   if ('full_name' in patch)   patch.full_name  = String(patch.full_name || '').trim();
   if ('phone' in patch)       patch.phone      = patch.phone ? String(patch.phone).trim() : null;
   if ('designation' in patch) patch.designation = patch.designation ? String(patch.designation).trim().slice(0, 80) || null : null;
+  
   const membershipChanged = ['role','department_id','is_active'].some((k) => k in patch);
   target.set(patch);
   await target.save();
+  
+  // 🔥 UPDATE REGISTRY WITH NEW DATA (role, full_name, etc.)
+  if (membershipChanged || 'full_name' in patch || 'role' in patch) {
+    try {
+      await updateEmailRegistry(target.email, {
+        full_name: target.full_name,
+        role: target.role,
+        is_active: target.is_active
+      });
+    } catch (err) {
+      console.error('Failed to update email registry:', err);
+    }
+  }
+  
   if (membershipChanged) { await ensureDefaultChannels(req.db, me.workspace_id); emitChange('chat_channels'); }
   emitChange('profiles');
   const out = await User.findById(target._id).populate({ path: 'department', select: 'name' });

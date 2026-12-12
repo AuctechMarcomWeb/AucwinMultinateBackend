@@ -13,6 +13,7 @@ import { seedStagesForWorkspace }  from '../utils/stages.js';
 import { seedMastersForWorkspace } from '../utils/masters.js';
 import { getUserModel }            from '../models/tenant/User.model.js';
 import { signToken }               from '../middleware/auth.js';
+import { checkEmailAvailability, registerEmail } from '../utils/emailRegistry.js';
 
 /** Guard — platform owner OR super_admin can manage companies. */
 export const requireOwner = (req, _res, next) => {
@@ -42,6 +43,20 @@ export const getCompanies = asyncHandler(async (req, res) => {
       ])
     : [await Workspace.find(filter).sort({ created_at: -1 }).lean(), null];
 
+  // 🔥 Get users count for each workspace from EmailRegistry
+  const EmailRegistry = (await import('../models/schemas/EmailRegistry.js')).default;
+  const workspaceIds = workspaces.map(w => w._id);
+  
+  const usersCounts = await EmailRegistry.aggregate([
+    { $match: { workspace_id: { $in: workspaceIds }, is_active: true } },
+    { $group: { _id: '$workspace_id', count: { $sum: 1 } } }
+  ]);
+  
+  const countsMap = {};
+  usersCounts.forEach(item => {
+    countsMap[String(item._id)] = item.count;
+  });
+
   const list = workspaces.map((w) => ({
     id:         String(w._id),
     _id:        String(w._id),
@@ -52,10 +67,16 @@ export const getCompanies = asyncHandler(async (req, res) => {
     isActive:   w.is_active !== false,
     created_at: w.created_at,
     createdAt:  w.created_at,
-    email:      w.email || null,
-    admin_email: w.admin_email || null,
+    email:      w.email || w.admin_email || null,
+    admin_email: w.admin_email || w.email || null,
+    full_name:  w.full_name || null,
+    phone:      w.phone || null,
+    address:    w.address || null,
+    website:    w.website || null,
     logo:       w.logo  || null,
     dbUri:      w.dbUri || null,
+    users_count: countsMap[String(w._id)] || 0,  // 🔥 Add users count
+    usersCount:  countsMap[String(w._id)] || 0,  // 🔥 Add users count (camelCase)
   }));
 
   res.json(new apiResponse(200, usePagination
@@ -90,6 +111,16 @@ export const createCompany = asyncHandler(async (req, res) => {
   if (!password || String(password).length < 8)
     return res.status(400).json(new apiResponse(400, null, 'Admin password must be at least 8 characters'));
 
+  // 🔥 CHECK GLOBAL EMAIL AVAILABILITY
+  const emailCheck = await checkEmailAvailability(String(email).trim().toLowerCase());
+  if (!emailCheck.available) {
+    return res.status(400).json(new apiResponse(
+      400,
+      null,
+      `Email ${email} is already registered to ${emailCheck.workspace.name}. Please use a different email for the admin account.`
+    ));
+  }
+
   // ── Build DB URI — subdomain = database name (no suffix) ─────────
   // e.g. aucwincrm, testapp, mycompany
   let finalDbUri = db_uri;
@@ -113,6 +144,11 @@ export const createCompany = asyncHandler(async (req, res) => {
     is_active: true,
     admin_email:    String(email).trim().toLowerCase(),
     admin_password: String(password), // Store plain password for display
+    email:          String(email).trim().toLowerCase(),
+    full_name:      req.body.full_name ? String(req.body.full_name).trim() : '',
+    phone:          req.body.phone ? String(req.body.phone).trim() : '',
+    address:        req.body.address ? String(req.body.address).trim() : '',
+    website:        req.body.website ? String(req.body.website).trim() : '',
     ...(req.body.logo ? { logo: req.body.logo } : {}),
   });
 
@@ -131,6 +167,22 @@ export const createCompany = asyncHandler(async (req, res) => {
     is_active:     true,
   });
 
+  // 🔥 REGISTER ADMIN EMAIL IN CENTRAL REGISTRY
+  try {
+    await registerEmail({
+      email: String(email).trim().toLowerCase(),
+      workspace_id: workspace._id,
+      subdomain: cleanSub,
+      software: cleanSoftware,
+      user_id: String(superAdmin._id),
+      full_name: superAdmin.full_name,
+      role: 'super_admin'
+    });
+  } catch (err) {
+    console.error('Failed to register admin email in registry:', err);
+    // Don't fail company creation, but log the error
+  }
+
   // ── Seed default stages & masters (CRM only) ──────────────────
   if (cleanSoftware === 'crm') {
     await seedStagesForWorkspace(db, workspace._id);
@@ -147,6 +199,35 @@ export const createCompany = asyncHandler(async (req, res) => {
   }, `${cleanSoftware.toUpperCase()} workspace created 🚀 — dedicated DB: ${cleanSub}_${cleanSoftware}`));
 });
 
+// POST /api/platform/check-email
+// Check if email is available globally
+export const checkEmailGlobal = asyncHandler(async (req, res) => {
+  const { email } = req.body;
+  
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim())) {
+    return res.status(400).json(new apiResponse(400, null, 'Valid email is required'));
+  }
+  
+  const check = await checkEmailAvailability(String(email).trim().toLowerCase());
+  
+  if (check.available) {
+    return res.json(new apiResponse(200, {
+      available: true,
+      message: 'Email is available'
+    }));
+  }
+  
+  return res.json(new apiResponse(200, {
+    available: false,
+    registered_to: {
+      company: check.workspace.name,
+      subdomain: check.workspace.subdomain,
+      software: check.workspace.software
+    },
+    message: `This email is already registered to ${check.workspace.name}`
+  }));
+});
+
 // PATCH /api/platform/companies/:id
 export const updateCompany = asyncHandler(async (req, res) => {
   const w = await Workspace.findById(idParam(req.params.id));
@@ -154,12 +235,32 @@ export const updateCompany = asyncHandler(async (req, res) => {
   const mine = String(w._id) === String(req.user.workspace_id);
   if (mine && req.body.is_active === false)
     return res.status(400).json(new apiResponse(400, null, 'You cannot suspend your own company.'));
+  
+  // Update fields
   if (typeof req.body.name === 'string' && req.body.name.trim()) w.name = req.body.name.trim();
   if (typeof req.body.is_active === 'boolean') w.is_active = req.body.is_active;
   if (typeof req.body.logo === 'string') w.logo = req.body.logo;
-  if (typeof req.body.db_uri === 'string' && req.body.db_uri.trim()) w.dbUri = req.body.db_uri.trim();
+  if (typeof req.body.email === 'string') w.email = req.body.email.trim();
+  if (typeof req.body.full_name === 'string') w.full_name = req.body.full_name.trim();
+  if (typeof req.body.phone === 'string') w.phone = req.body.phone.trim();
+  if (typeof req.body.address === 'string') w.address = req.body.address.trim();
+  if (typeof req.body.website === 'string') w.website = req.body.website.trim();
+  
+  // db_uri is intentionally not updated here for security
+  // if (typeof req.body.db_uri === 'string' && req.body.db_uri.trim()) w.dbUri = req.body.db_uri.trim();
+  
   await w.save();
-  res.json(new apiResponse(200, { id: String(w._id), name: w.name, is_active: w.is_active !== false }));
+  res.json(new apiResponse(200, { 
+    id: String(w._id), 
+    name: w.name, 
+    is_active: w.is_active !== false,
+    email: w.email,
+    full_name: w.full_name,
+    phone: w.phone,
+    address: w.address,
+    website: w.website,
+    logo: w.logo,
+  }));
 });
 
 // GET /api/platform/companies/:id  — single company detail
@@ -186,7 +287,12 @@ export const getCompanyById = asyncHandler(async (req, res) => {
     is_active:  w.is_active !== false,
     isActive:   w.is_active !== false,
     logo:       w.logo  || null,
-    email:      w.email || null,
+    email:      w.email || w.admin_email || null,
+    admin_email: w.admin_email || w.email || null,
+    full_name:  w.full_name || null,
+    phone:      w.phone || null,
+    address:    w.address || null,
+    website:    w.website || null,
     dbUri:      w.dbUri || null,
     created_at: w.created_at,
     createdAt:  w.created_at,
@@ -274,10 +380,11 @@ export const getWorkspaceUsers = asyncHandler(async (req, res) => {
   registerWorkspaceModels(db, w.software || 'crm');
   const User = getUserModel(db);
 
-  const users = await User.find({ is_active: true })
-    .select('full_name email role is_active')
+  const users = await User.find({}) // 🔥 Get ALL users, not just active
+    .select('full_name email role is_active phone department created_at') // 🔥 Added fields
+    .populate('department', 'name') // 🔥 Populate department name
     .sort({ role: 1, full_name: 1 })
     .lean();
 
-  res.json(new apiResponse(200, users, 'Users fetched'));
+  res.json(new apiResponse(200, { users }, 'Users fetched')); // 🔥 Wrapped in object
 });

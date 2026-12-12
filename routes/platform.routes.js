@@ -9,6 +9,7 @@ import {
   deleteCompany,
   toggleCompanyStatus,
   checkSubdomain,
+  checkEmailGlobal,
   quickLogin,
   getWorkspaceUsers,
 } from '../controllers/platform.controller.js';
@@ -30,8 +31,9 @@ router.get('/companies',                     getCompanies);
 router.post('/companies',                    createCompany);
 router.post('/',                             createCompany);
 
-/* check-subdomain — before /:id so "check-subdomain" isn't treated as an id */
+/* check routes — before /:id so they aren't treated as an id */
 router.post('/check-subdomain',              checkSubdomain);
+router.post('/check-email',                  checkEmailGlobal);
 
 router.get('/companies/:id',                 getCompanyById);
 router.patch('/companies/toggle-status/:id', toggleCompanyStatus);

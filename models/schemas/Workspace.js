@@ -31,6 +31,13 @@ const workspaceSchema = new Schema(
     /* Admin credentials - stored for display purposes only */
     admin_email:    { type: String, default: null },
     admin_password: { type: String, default: null }, // Plain text - for display only
+    
+    /* Additional company/admin details */
+    email:     { type: String, default: null, trim: true },
+    full_name: { type: String, default: null, trim: true },
+    phone:     { type: String, default: null, trim: true },
+    address:   { type: String, default: null, trim: true },
+    website:   { type: String, default: null, trim: true },
   },
   baseOptions(),
 );
