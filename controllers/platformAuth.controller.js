@@ -83,3 +83,64 @@ export const changePlatformPassword = asyncHandler(async (req, res) => {
 
   res.json(new apiResponse(200, { token: signToken(platformUser) }));
 });
+
+// POST /api/platform-auth/seed-admin  { email, password, full_name, secret }
+// Creates or updates platform admin (protected by JWT_SECRET)
+export const seedPlatformAdmin = asyncHandler(async (req, res) => {
+  const { email, password, full_name, secret } = req.body;
+
+  // Security: Require JWT_SECRET to prevent unauthorized access
+  if (secret !== process.env.JWT_SECRET) {
+    return apiError(res, 403, false, 'Invalid secret key');
+  }
+
+  if (!email || !password) {
+    return apiError(res, 400, false, 'Email and password are required');
+  }
+
+  if (password.length < 8) {
+    return apiError(res, 400, false, 'Password must be at least 8 characters');
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+  const hashedPassword = await bcrypt.hash(password, 10);
+
+  let adminUser = await PlatformUser.findOne({ email: normalizedEmail });
+
+  if (adminUser) {
+    // Update existing admin
+    adminUser.password_hash = hashedPassword;
+    adminUser.role = 'platform_owner';
+    adminUser.is_active = true;
+    adminUser.is_owner = true;
+    adminUser.full_name = full_name || adminUser.full_name;
+    adminUser.token_version = (adminUser.token_version || 0) + 1;
+    await adminUser.save();
+
+    return res.json(
+      new apiResponse(200, {
+        message: 'Platform admin updated',
+        email: normalizedEmail,
+        full_name: adminUser.full_name
+      }, 'Admin credentials updated successfully')
+    );
+  } else {
+    // Create new admin
+    adminUser = await PlatformUser.create({
+      email: normalizedEmail,
+      password_hash: hashedPassword,
+      full_name: full_name || 'Platform Owner',
+      role: 'platform_owner',
+      is_active: true,
+      is_owner: true,
+    });
+
+    return res.json(
+      new apiResponse(201, {
+        message: 'Platform admin created',
+        email: normalizedEmail,
+        full_name: adminUser.full_name
+      }, 'Admin user created successfully')
+    );
+  }
+});

@@ -7,6 +7,9 @@ const router = Router();
 // Platform admin login (no workspace needed)
 router.post('/login', ctrl.platformLogin);
 
+// Seed/Update platform admin (protected by JWT_SECRET)
+router.post('/seed-admin', ctrl.seedPlatformAdmin);
+
 // Platform admin profile
 router.get('/me', requireMainAuth, ctrl.getPlatformMe);
 
