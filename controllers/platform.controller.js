@@ -8,6 +8,7 @@ import { asyncHandler }  from '../utils/asyncHandler.js';
 import { apiResponse }   from '../utils/apiResponse.js';
 import { bad, forbidden, notFound, idParam } from '../utils/http.js';
 import { getTenantDB }             from '../utils/dbManager.js';
+import { buildTenantUri, validateTenantUri } from '../utils/tenantUri.js';
 import { registerWorkspaceModels } from '../utils/registerWorkspaceModels.js';
 import { seedStagesForWorkspace }  from '../utils/stages.js';
 import { seedMastersForWorkspace } from '../utils/masters.js';
@@ -123,19 +124,17 @@ export const createCompany = asyncHandler(async (req, res) => {
 
   // ── Build DB URI — subdomain = database name (no suffix) ─────────
   // e.g. aucwincrm, testapp, mycompany
-  let finalDbUri = db_uri;
-  if (!finalDbUri) {
-    // Use BASE_DB_URI if set, otherwise extract base from MONGODB_URI
-    let baseUri = process.env.BASE_DB_URI;
-    if (!baseUri) {
-      const mainUri = process.env.MONGODB_URI;
-      baseUri = mainUri.substring(0, mainUri.lastIndexOf('/'));
-    }
-    // Database name = subdomain only (no software suffix)
-    finalDbUri = `${baseUri}/${cleanSub}`;
+  let finalDbUri;
+  try {
+    finalDbUri = db_uri ? validateTenantUri(db_uri) : buildTenantUri(cleanSub);
+  } catch (err) {
+    return res.status(400).json(new apiResponse(400, null, err.message));
   }
 
-  // ── Create workspace in main DB ──────────────────────────────
+  // Connect before saving the workspace so invalid URIs never leave a record.
+  const db = await getTenantDB(finalDbUri);
+  registerWorkspaceModels(db, cleanSoftware);
+
   const workspace = await Workspace.create({
     name:      String(company_name).trim(),
     subdomain: cleanSub,
@@ -153,8 +152,6 @@ export const createCompany = asyncHandler(async (req, res) => {
   });
 
   // ── Connect workspace DB & register software-specific models ──
-  const db = await getTenantDB(finalDbUri);
-  registerWorkspaceModels(db, cleanSoftware);
 
   // ── Create super admin in workspace DB ───────────────────────
   const User = getUserModel(db);
