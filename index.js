@@ -156,7 +156,7 @@ app.use('/api', (_req, res) => res.status(404).json({ statusCode: 404, success: 
 app.use(errorHandler);
 
 /* ================= SERVER START ================= */
-const PORT = Number(process.env.PORT || 5000);
+const PORT = Number(process.env.PORT || 3000);
 
 const server = http.createServer(app);
 
