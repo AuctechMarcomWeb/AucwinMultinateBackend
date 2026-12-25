@@ -214,6 +214,14 @@ async function start() {
   // Connect main DB (stores Workspace registry)
   await connectMainDB();
 
+  // Create platform owner if doesn't exist (first-time setup)
+  try {
+    const { default: createOwner } = await import('./scripts/createOwner.js');
+    await createOwner();
+  } catch (err) {
+    console.warn('⚠️  Owner creation check failed:', err.message);
+  }
+
   // Start socket.io realtime
   initRealtime(server, {
     origin: allowedOrigins.includes("*") ? true : allowedOrigins,
