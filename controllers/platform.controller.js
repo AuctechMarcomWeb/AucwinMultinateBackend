@@ -205,6 +205,17 @@ export const createCompany = asyncHandler(async (req, res) => {
     }
     // Database name = subdomain only (no software suffix)
     finalDbUri = `${baseUri}/${cleanSub}`;
+    
+    // 🔥 Add authentication parameters from main URI
+    const mainUri = process.env.MONGODB_URI;
+    if (mainUri && mainUri.includes('?')) {
+      // Extract query parameters from main URI
+      const params = mainUri.substring(mainUri.indexOf('?'));
+      finalDbUri += params;
+    } else if (mainUri && (mainUri.includes('authSource') || process.env.NODE_ENV === 'production')) {
+      // If main URI has authSource or in production, add default auth params
+      finalDbUri += '?authSource=admin&directConnection=true';
+    }
   }
 
   // ── Create workspace in main DB ──────────────────────────────

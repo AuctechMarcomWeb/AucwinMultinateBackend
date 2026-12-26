@@ -7,7 +7,9 @@
   "scripts": {
     "start": "node index.js",
     "dev": "set NODE_ENV=development& nodemon index.js",
-    "dev:unix": "NODE_ENV=development nodemon index.js"
+    "dev:unix": "NODE_ENV=development nodemon index.js",
+    "create-owner": "node scripts/createOwner.js",
+    "diagnose": "node scripts/diagnose.js"
   },
   "engines": {
     "node": ">=18"
