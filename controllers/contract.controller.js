@@ -1,39 +1,81 @@
-import crypto from 'crypto';
-import { getContractModel }   from '../models/tenant/Contract.model.js';
-import { getLeadModel }       from '../models/tenant/Lead.model.js';
-import { getLeadStageModel }  from '../models/tenant/LeadStage.model.js';
-import { getUserModel }       from '../models/tenant/User.model.js';
-import { asyncHandler }       from '../utils/asyncHandler.js';
-import { apiResponse }        from '../utils/apiResponse.js';
-import { idParam, oid, json } from '../utils/http.js';
-import { loadAccessible }     from '../services/access.service.js';
-import { logActivity }        from '../services/activity.service.js';
-import { emitChange }         from '../utils/realtime.js';
-import { sendMail, sendWorkspaceMail } from '../utils/mail.js';
-import config                 from '../config/index.js';
+import crypto from "crypto";
+import { getContractModel } from "../models/tenant/Contract.model.js";
+import { getLeadModel } from "../models/tenant/Lead.model.js";
+import { getLeadStageModel } from "../models/tenant/LeadStage.model.js";
+import { getUserModel } from "../models/tenant/User.model.js";
+import { asyncHandler } from "../utils/asyncHandler.js";
+import { apiResponse } from "../utils/apiResponse.js";
+import { idParam, oid, json } from "../utils/http.js";
+import { loadAccessible } from "../services/access.service.js";
+import { logActivity } from "../services/activity.service.js";
+import { emitChange } from "../utils/realtime.js";
+import { sendMail, sendWorkspaceMail } from "../utils/mail.js";
+// handleContractStatusChange import removed - AucBill sync is now only triggered
+// by lead stage change to "contract_and_invoice_sent" in lead.controller.js
+import config from "../config/index.js";
 
 const TOKEN_BYTES = 32;
-const generateToken = () => crypto.randomBytes(TOKEN_BYTES).toString('hex');
+const generateToken = () => crypto.randomBytes(TOKEN_BYTES).toString("hex");
+
+/* ── Helper: check if request is from stanstead domain ───────────── */
+const isStanstead = (req) => {
+  const sub = (req.workspace?.subdomain || req.headers["x-workspace-id"] || "")
+    .toLowerCase()
+    .trim();
+  return sub === "stanstead";
+};
 
 /* ── Helper: format date ─────────────────────────────────────────── */
 function formatContractDate(d = new Date()) {
-  const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const months = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+  ];
   const day = d.getDate();
-  const suffix = [,'st','nd','rd'][day % 10 > 3 ? 0 : (day % 100 - day % 10 !== 10) * day % 10] || 'th';
+  const suffix =
+    [, "st", "nd", "rd"][
+      day % 10 > 3 ? 0 : (((day % 100) - (day % 10) !== 10) * day) % 10
+    ] || "th";
   return `${months[d.getMonth()]} ${day}${suffix}, ${d.getFullYear()}`;
 }
 
 function formatContractDateFull(d = new Date()) {
-  const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const months = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+  ];
   const day = d.getDate();
-  const suffix = [,'st','nd','rd'][day % 10 > 3 ? 0 : (day % 100 - day % 10 !== 10) * day % 10] || 'th';
+  const suffix =
+    [, "st", "nd", "rd"][
+      day % 10 > 3 ? 0 : (((day % 100) - (day % 10) !== 10) * day) % 10
+    ] || "th";
   return `${day}${suffix} of ${months[d.getMonth()]} ${d.getFullYear()}`;
 }
 
 function formatShortDate(d = new Date()) {
   const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${dd}`;
 }
 
@@ -46,21 +88,37 @@ function generateFileNumber(leadId) {
 
 /* ── List contracts for a lead ──────────────────────────────────── */
 export const getContracts = asyncHandler(async (req, res) => {
+  if (!isStanstead(req))
+    return res
+      .status(403)
+      .json(
+        new apiResponse(
+          403,
+          null,
+          "Contract feature is only available for Stanstead workspace.",
+        ),
+      );
   const Contract = getContractModel(req.db);
   const filter = { workspace_id: req.user.workspace_id };
   if (req.query.lead_id) filter.lead_id = oid(req.query.lead_id);
   const Lead = getLeadModel(req.db);
   const rows = await Contract.find(filter)
     .sort({ created_at: -1 })
-    .populate('sent_by', 'full_name')
+    .populate("sent_by", "full_name")
     .lean();
 
   // Attach lead info to each contract
-  const leadIds = [...new Set(rows.map(r => String(r.lead_id)).filter(Boolean))];
-  const leads = await Lead.find({ _id: { $in: leadIds } }).select('name email phone').lean();
+  const leadIds = [
+    ...new Set(rows.map((r) => String(r.lead_id)).filter(Boolean)),
+  ];
+  const leads = await Lead.find({ _id: { $in: leadIds } })
+    .select("name email phone")
+    .lean();
   const leadMap = {};
-  leads.forEach(l => { leadMap[String(l._id)] = l; });
-  rows.forEach(r => {
+  leads.forEach((l) => {
+    leadMap[String(l._id)] = l;
+  });
+  rows.forEach((r) => {
     r.lead = leadMap[String(r.lead_id)] || null;
   });
 
@@ -69,100 +127,155 @@ export const getContracts = asyncHandler(async (req, res) => {
 
 /* ── Get single contract ────────────────────────────────────────── */
 export const getContract = asyncHandler(async (req, res) => {
+  if (!isStanstead(req))
+    return res
+      .status(403)
+      .json(
+        new apiResponse(
+          403,
+          null,
+          "Contract feature is only available for Stanstead workspace.",
+        ),
+      );
   const Contract = getContractModel(req.db);
-  const contract = await Contract.findOne({ _id: idParam(req.params.id), workspace_id: req.user.workspace_id });
-  if (!contract) return res.status(404).json(new apiResponse(404, null, 'Contract not found'));
+  const contract = await Contract.findOne({
+    _id: idParam(req.params.id),
+    workspace_id: req.user.workspace_id,
+  });
+  if (!contract)
+    return res
+      .status(404)
+      .json(new apiResponse(404, null, "Contract not found"));
   res.json(new apiResponse(200, json(contract)));
 });
 
 /* ── Create & send contract ─────────────────────────────────────── */
 export const sendContract = asyncHandler(async (req, res) => {
+  if (!isStanstead(req))
+    return res
+      .status(403)
+      .json(
+        new apiResponse(
+          403,
+          null,
+          "Contract feature is only available for Stanstead workspace.",
+        ),
+      );
+
   const Contract = getContractModel(req.db);
-  const Lead     = getLeadModel(req.db);
+  const Lead = getLeadModel(req.db);
 
   const { lead_id, template, fields: extraFields } = req.body || {};
-  if (!lead_id || !template) return res.status(400).json(new apiResponse(400, null, 'lead_id and template are required'));
-  if (!['initial_consultation', 'service_agreement'].includes(template))
-    return res.status(400).json(new apiResponse(400, null, 'Invalid template type'));
+  if (!lead_id || !template)
+    return res
+      .status(400)
+      .json(new apiResponse(400, null, "lead_id and template are required"));
+  if (!["initial_consultation", "service_agreement"].includes(template))
+    return res
+      .status(400)
+      .json(new apiResponse(400, null, "Invalid template type"));
 
   const lead = await loadAccessible(Lead, req.user, oid(lead_id));
-  if (!lead.email) return res.status(400).json(new apiResponse(400, null, 'Lead has no email address. Add an email before sending a contract.'));
+  if (!lead.email)
+    return res
+      .status(400)
+      .json(
+        new apiResponse(
+          400,
+          null,
+          "Lead has no email address. Add an email before sending a contract.",
+        ),
+      );
 
   // Check if there's already an active (sent/viewed) contract of this type
   const existing = await Contract.findOne({
     workspace_id: req.user.workspace_id,
     lead_id: lead._id,
     template,
-    status: { $in: ['sent', 'viewed'] },
+    status: { $in: ["sent", "viewed"] },
   });
-  if (existing) return res.status(400).json(new apiResponse(400, null, `A ${template.replace('_', ' ')} has already been sent and is awaiting signature. Cancel it first to send a new one.`));
+  if (existing)
+    return res
+      .status(400)
+      .json(
+        new apiResponse(
+          400,
+          null,
+          `A ${template.replace("_", " ")} has already been sent and is awaiting signature. Cancel it first to send a new one.`,
+        ),
+      );
 
   const now = new Date();
   const signingToken = generateToken();
 
   // Build dynamic fields from lead data + any owner overrides
   const fields = {
-    client_name:    lead.name,
-    client_email:   lead.email,
-    client_phone:   lead.phone || '',
-    client_address: lead.address || '',
-    date:           template === 'service_agreement' ? formatContractDateFull(now) : formatContractDate(now),
-    date_short:     formatShortDate(now),
-    fee_amount:     extraFields?.fee_amount || '',
-    service_scope:  extraFields?.service_scope || '',
-    file_number:    template === 'service_agreement' ? generateFileNumber(lead._id) : '',
-    professional_fees: extraFields?.professional_fees || '',
-    government_fees:   extraFields?.government_fees || '',
-    payment_schedule:  extraFields?.payment_schedule || [],
+    client_name: lead.name,
+    client_email: lead.email,
+    client_phone: lead.phone || "",
+    client_address: lead.address || "",
+    date:
+      template === "service_agreement"
+        ? formatContractDateFull(now)
+        : formatContractDate(now),
+    date_short: formatShortDate(now),
+    fee_amount: extraFields?.fee_amount || "",
+    service_scope: extraFields?.service_scope || "",
+    file_number:
+      template === "service_agreement" ? generateFileNumber(lead._id) : "",
+    professional_fees: extraFields?.professional_fees || "",
+    government_fees: extraFields?.government_fees || "",
+    payment_schedule: extraFields?.payment_schedule || [],
   };
 
   const contract = new Contract({
-    workspace_id:  req.user.workspace_id,
-    lead_id:       lead._id,
+    workspace_id: req.user.workspace_id,
+    lead_id: lead._id,
     template,
-    status:        'sent',
+    status: "sent",
     fields,
     signing_token: signingToken,
-    sent_at:       now,
-    sent_by:       req.user._id,
+    sent_at: now,
+    sent_by: req.user._id,
   });
-  contract.markModified('fields');
+  contract.markModified("fields");
   await contract.save({ validateBeforeSave: false });
 
-
   // Build signing URL — includes workspace subdomain for public route resolution
-  const wsSubdomain = req.workspace?.subdomain || '';
+  const wsSubdomain = req.workspace?.subdomain || "";
   const signingUrl = `${config.webAppUrl}/contract/sign/${wsSubdomain}/${signingToken}`;
 
   // Send email to lead
-  const templateLabel = template === 'initial_consultation'
-    ? 'Initial Consultation Agreement'
-    : 'Service Agreement';
+  const templateLabel =
+    template === "initial_consultation"
+      ? "Initial Consultation Agreement"
+      : "Service Agreement";
 
-  const wsName = req.workspace?.name || 'Stanstead Immigration Services';
+  const wsName = req.workspace?.name || "Stanstead Immigration Services";
 
   // Build full contract HTML for email
-  const contractHtml = template === 'initial_consultation'
-    ? initialConsultationEmailHtml(fields, signingUrl)
-    : serviceAgreementEmailHtml(fields, signingUrl);
+  const contractHtml =
+    template === "initial_consultation"
+      ? initialConsultationEmailHtml(fields, signingUrl)
+      : serviceAgreementEmailHtml(fields, signingUrl);
 
   await sendWorkspaceMail({
     to: lead.email,
     subject: `${templateLabel} from ${wsName} — Please Sign`,
     text: [
       `Dear ${lead.name},`,
-      '',
+      "",
       `Please find your ${templateLabel} from ${wsName}.`,
-      '',
-      'Please review the agreement carefully and sign it by clicking the link below:',
-      '',
+      "",
+      "Please review the agreement carefully and sign it by clicking the link below:",
+      "",
       signingUrl,
-      '',
+      "",
       `If you have any questions, please contact us.`,
-      '',
-      'Thank you,',
+      "",
+      "Thank you,",
       `${wsName}`,
-    ].join('\n'),
+    ].join("\n"),
     html: contractHtml,
     workspaceSmtp: req.workspace?.smtp,
   });
@@ -170,46 +283,86 @@ export const sendContract = asyncHandler(async (req, res) => {
   // Log activity
   await logActivity(req.db, {
     lead_id: lead._id,
-    type: 'contract_sent',
+    type: "contract_sent",
     title: `${templateLabel} sent for signing`,
     metadata: { contract_id: contract._id, template },
     user_id: req.user._id,
     department_id: lead.department_id,
   });
 
-  emitChange('contracts');
-  emitChange('activities');
+  // AucBill sync removed from here - invoicing should only trigger
+  // when lead stage is changed to "contract_and_invoice_sent" (handled in lead.controller.js)
+  // Sending a contract should NOT auto-generate an invoice
+
+  emitChange("contracts");
+  emitChange("activities");
 
   res.status(201).json(new apiResponse(201, json(contract)));
 });
 
 /* ── Cancel a contract ──────────────────────────────────────────── */
 export const cancelContract = asyncHandler(async (req, res) => {
+  if (!isStanstead(req))
+    return res
+      .status(403)
+      .json(
+        new apiResponse(
+          403,
+          null,
+          "Contract feature is only available for Stanstead workspace.",
+        ),
+      );
   const Contract = getContractModel(req.db);
-  const contract = await Contract.findOne({ _id: idParam(req.params.id), workspace_id: req.user.workspace_id });
-  if (!contract) return res.status(404).json(new apiResponse(404, null, 'Contract not found'));
-  if (contract.status === 'signed') return res.status(400).json(new apiResponse(400, null, 'Cannot cancel a signed contract'));
-  contract.status = 'cancelled';
+  const contract = await Contract.findOne({
+    _id: idParam(req.params.id),
+    workspace_id: req.user.workspace_id,
+  });
+  if (!contract)
+    return res
+      .status(404)
+      .json(new apiResponse(404, null, "Contract not found"));
+  if (contract.status === "signed")
+    return res
+      .status(400)
+      .json(new apiResponse(400, null, "Cannot cancel a signed contract"));
+  contract.status = "cancelled";
   await contract.save({ validateBeforeSave: false });
-  emitChange('contracts');
+  emitChange("contracts");
   res.json(new apiResponse(200, json(contract)));
 });
 
 /* ── PUBLIC: View contract for signing (no auth) ────────────────── */
 export const viewContractForSigning = asyncHandler(async (req, res) => {
   const { token } = req.params;
-  if (!token) return res.status(400).json({ success: false, message: 'Invalid link' });
+  if (!token)
+    return res.status(400).json({ success: false, message: "Invalid link" });
 
   const Contract = getContractModel(req.db);
   const contract = await Contract.findOne({ signing_token: token });
 
-  if (!contract) return res.status(404).json({ success: false, message: 'Contract not found or link has expired' });
-  if (contract.status === 'cancelled') return res.status(410).json({ success: false, message: 'This contract has been cancelled' });
-  if (contract.status === 'signed') return res.json({ success: true, data: { status: 'signed', signed_at: contract.signed_at, template: contract.template, fields: contract.fields } });
+  if (!contract)
+    return res.status(404).json({
+      success: false,
+      message: "Contract not found or link has expired",
+    });
+  if (contract.status === "cancelled")
+    return res
+      .status(410)
+      .json({ success: false, message: "This contract has been cancelled" });
+  if (contract.status === "signed")
+    return res.json({
+      success: true,
+      data: {
+        status: "signed",
+        signed_at: contract.signed_at,
+        template: contract.template,
+        fields: contract.fields,
+      },
+    });
 
   // Mark as viewed
-  if (contract.status === 'sent') {
-    contract.status = 'viewed';
+  if (contract.status === "sent") {
+    contract.status = "viewed";
     contract.viewed_at = new Date();
     await contract.save({ validateBeforeSave: false });
   }
@@ -230,59 +383,89 @@ export const submitSignature = asyncHandler(async (req, res) => {
   const { token } = req.params;
   const { signature_data, sign_method } = req.body || {};
 
-  if (!token) return res.status(400).json({ success: false, message: 'Invalid link' });
-  if (!signature_data) return res.status(400).json({ success: false, message: 'Signature is required' });
-  if (!['draw', 'typed'].includes(sign_method)) return res.status(400).json({ success: false, message: 'Invalid signature type' });
+  if (!token)
+    return res.status(400).json({ success: false, message: "Invalid link" });
+  if (!signature_data)
+    return res
+      .status(400)
+      .json({ success: false, message: "Signature is required" });
+  if (!["draw", "typed"].includes(sign_method))
+    return res
+      .status(400)
+      .json({ success: false, message: "Invalid signature type" });
 
   const Contract = getContractModel(req.db);
   const contract = await Contract.findOne({ signing_token: token });
 
-  if (!contract) return res.status(404).json({ success: false, message: 'Contract not found' });
-  if (contract.status === 'signed') return res.status(400).json({ success: false, message: 'This contract has already been signed' });
-  if (contract.status === 'cancelled') return res.status(410).json({ success: false, message: 'This contract has been cancelled' });
+  if (!contract)
+    return res
+      .status(404)
+      .json({ success: false, message: "Contract not found" });
+  if (contract.status === "signed")
+    return res.status(400).json({
+      success: false,
+      message: "This contract has already been signed",
+    });
+  if (contract.status === "cancelled")
+    return res
+      .status(410)
+      .json({ success: false, message: "This contract has been cancelled" });
 
   const now = new Date();
   await Contract.updateOne(
     { _id: contract._id },
     {
       $set: {
-        status: 'signed',
+        status: "signed",
         signed_at: now,
         signature_data: signature_data,
         sign_method: sign_method,
-        signer_ip: req.ip || req.headers['x-forwarded-for'] || '',
+        signer_ip: req.ip || req.headers["x-forwarded-for"] || "",
       },
     },
   );
   // Re-fetch for email sending below
-  Object.assign(contract, { status: 'signed', signed_at: now, signature_data, sign_method });
+  Object.assign(contract, {
+    status: "signed",
+    signed_at: now,
+    signature_data,
+    sign_method,
+  });
 
   // Send confirmation email to the owner/sender
   if (contract.sent_by) {
     const User = getUserModel(req.db);
-    const sender = await User.findById(contract.sent_by).select('email full_name').lean();
+    const sender = await User.findById(contract.sent_by)
+      .select("email full_name")
+      .lean();
     if (sender && sender.email) {
-      const templateLabel = contract.template === 'initial_consultation'
-        ? 'Initial Consultation Agreement'
-        : 'Service Agreement';
+      const templateLabel =
+        contract.template === "initial_consultation"
+          ? "Initial Consultation Agreement"
+          : "Service Agreement";
 
       await sendWorkspaceMail({
         to: sender.email,
         subject: `Contract Signed — ${contract.fields.client_name} signed the ${templateLabel}`,
         text: [
-          `Hello ${sender.full_name || 'Team'},`,
-          '',
+          `Hello ${sender.full_name || "Team"},`,
+          "",
           `${contract.fields.client_name} has signed the ${templateLabel}.`,
-          '',
+          "",
           `Signed at: ${now.toISOString()}`,
           `Client email: ${contract.fields.client_email}`,
-          '',
-          'You can now move this lead to CoreCase from their lead detail page.',
-          '',
-          'Regards,',
-          'AucWin CRM System',
-        ].join('\n'),
-        html: confirmationEmailHtml(sender.full_name, contract.fields.client_name, templateLabel, now),
+          "",
+          "You can now move this lead to CoreCase from their lead detail page.",
+          "",
+          "Regards,",
+          "AucWin CRM System",
+        ].join("\n"),
+        html: confirmationEmailHtml(
+          sender.full_name,
+          contract.fields.client_name,
+          templateLabel,
+          now,
+        ),
         workspaceSmtp: req.workspace?.smtp,
       });
     }
@@ -291,144 +474,237 @@ export const submitSignature = asyncHandler(async (req, res) => {
   // Log activity
   await logActivity(req.db, {
     lead_id: contract.lead_id,
-    type: 'contract_signed',
-    title: `${contract.template === 'initial_consultation' ? 'Initial Consultation Agreement' : 'Service Agreement'} signed by client`,
+    type: "contract_signed",
+    title: `${contract.template === "initial_consultation" ? "Initial Consultation Agreement" : "Service Agreement"} signed by client`,
     metadata: { contract_id: contract._id },
     user_id: contract.sent_by,
     department_id: null,
   });
 
-  emitChange('contracts');
-  emitChange('activities');
+  emitChange("contracts");
+  emitChange("activities");
 
-  res.json({ success: true, message: 'Contract signed successfully' });
+  res.json({ success: true, message: "Contract signed successfully" });
 });
 
 /* ── Check if lead has a signed contract (for Move to CoreCase button) ── */
 export const checkContractStatus = asyncHandler(async (req, res) => {
+  if (!isStanstead(req))
+    return res
+      .status(403)
+      .json(
+        new apiResponse(
+          403,
+          null,
+          "Contract feature is only available for Stanstead workspace.",
+        ),
+      );
   const Contract = getContractModel(req.db);
   const leadId = oid(req.params.lead_id);
 
   const contracts = await Contract.find({
     workspace_id: req.user.workspace_id,
     lead_id: leadId,
-  }).sort({ created_at: -1 }).lean();
+  })
+    .sort({ created_at: -1 })
+    .lean();
 
-  const hasSigned = contracts.some(c => c.status === 'signed');
-  const hasCoreCaseSynced = contracts.some(c => c.corecase_synced === true);
+  const hasSigned = contracts.some((c) => c.status === "signed");
+  const hasCoreCaseSynced = contracts.some((c) => c.corecase_synced === true);
 
-  res.json(new apiResponse(200, {
-    contracts: contracts.map(c => ({
-      _id: c._id,
-      template: c.template,
-      status: c.status,
-      sent_at: c.sent_at,
-      signed_at: c.signed_at,
-      corecase_synced: c.corecase_synced,
-    })),
-    has_signed_contract: hasSigned,
-    corecase_synced: hasCoreCaseSynced,
-  }));
+  res.json(
+    new apiResponse(200, {
+      contracts: contracts.map((c) => ({
+        _id: c._id,
+        template: c.template,
+        contract_type:
+          c.template === "initial_consultation"
+            ? "Initial Consultation Agreement"
+            : c.template === "service_agreement"
+              ? "Service Agreement"
+              : c.template,
+        status: c.status,
+        sent_at: c.sent_at,
+        signed_at: c.signed_at,
+        corecase_synced: c.corecase_synced,
+        fee_amount: c.fields?.fee_amount || null,
+        professional_fees: c.fields?.professional_fees || null,
+        government_fees: c.fields?.government_fees || null,
+        service_scope: c.fields?.service_scope || null,
+      })),
+      has_signed_contract: hasSigned,
+      corecase_synced: hasCoreCaseSynced,
+    }),
+  );
 });
 
 /* ── Move to CoreCase ───────────────────────────────────────────── */
 export const moveToCoreCase = asyncHandler(async (req, res) => {
-  const Contract  = getContractModel(req.db);
-  const Lead      = getLeadModel(req.db);
+  if (!isStanstead(req))
+    return res
+      .status(403)
+      .json(
+        new apiResponse(
+          403,
+          null,
+          "Contract feature is only available for Stanstead workspace.",
+        ),
+      );
+  const Contract = getContractModel(req.db);
+  const Lead = getLeadModel(req.db);
   const LeadStage = getLeadStageModel(req.db);
-  const User      = getUserModel(req.db);
+  const User = getUserModel(req.db);
 
   const leadId = oid(req.params.lead_id);
-  const lead   = await loadAccessible(Lead, req.user, leadId);
+  const lead = await loadAccessible(Lead, req.user, leadId);
 
   // Check the lead has a signed contract
   const signedContract = await Contract.findOne({
     workspace_id: req.user.workspace_id,
     lead_id: leadId,
-    status: 'signed',
+    status: "signed",
   });
-  if (!signedContract) return res.status(400).json(new apiResponse(400, null, 'No signed contract found. The client must sign a contract before moving to CoreCase.'));
+  if (!signedContract)
+    return res
+      .status(400)
+      .json(
+        new apiResponse(
+          400,
+          null,
+          "No signed contract found. The client must sign a contract before moving to CoreCase.",
+        ),
+      );
 
   // Check not already synced
-  if (signedContract.corecase_synced) return res.status(400).json(new apiResponse(400, null, 'This lead has already been moved to CoreCase.'));
+  if (signedContract.corecase_synced)
+    return res
+      .status(400)
+      .json(
+        new apiResponse(
+          400,
+          null,
+          "This lead has already been moved to CoreCase.",
+        ),
+      );
 
   // Gather all lead details for CoreCase
-  const agent = lead.assigned_to ? await User.findById(lead.assigned_to).select('full_name').lean() : null;
-  const creator = lead.created_by ? await User.findById(lead.created_by).select('full_name').lean() : null;
-  const stage = await LeadStage.findOne({ workspace_id: req.user.workspace_id, key: lead.status }).lean();
+  const agent = lead.assigned_to
+    ? await User.findById(lead.assigned_to).select("full_name").lean()
+    : null;
+  const creator = lead.created_by
+    ? await User.findById(lead.created_by).select("full_name").lean()
+    : null;
+  const stage = await LeadStage.findOne({
+    workspace_id: req.user.workspace_id,
+    key: lead.status,
+  }).lean();
 
   const coreCaseUrl = process.env.CORECASE_API_URL;
   const coreCaseSecret = process.env.CORECASE_INTEGRATION_SECRET;
 
   if (!coreCaseUrl || !coreCaseSecret) {
-    return res.status(500).json(new apiResponse(500, null, 'CoreCase integration is not configured. Set CORECASE_API_URL and CORECASE_INTEGRATION_SECRET.'));
+    return res
+      .status(500)
+      .json(
+        new apiResponse(
+          500,
+          null,
+          "CoreCase integration is not configured. Set CORECASE_API_URL and CORECASE_INTEGRATION_SECRET.",
+        ),
+      );
   }
 
   // Call CoreCase /api/aucwin/sale-done endpoint
   const payload = {
-    workspaceId:    String(lead.workspace_id),
-    leadId:         String(lead._id),
-    name:           lead.name,
-    email:          lead.email,
-    phone:          lead.phone,
-    address:        lead.address,
-    company:        lead.company,
-    source:         lead.source,
-    sourceDataset:  lead.source_dataset,
-    stage:          lead.status,
-    stageLabel:     stage?.label || lead.status,
+    workspaceId: String(lead.workspace_id),
+    leadId: String(lead._id),
+    name: lead.name,
+    email: lead.email,
+    phone: lead.phone,
+    address: lead.address,
+    company: lead.company,
+    source: lead.source,
+    sourceDataset: lead.source_dataset,
+    stage: lead.status,
+    stageLabel: stage?.label || lead.status,
     estimatedValue: lead.estimated_value,
-    agentName:      agent?.full_name || '',
-    createdBy:      creator?.full_name || '',
-    notes:          lead.notes,
-    serviceName:    signedContract.fields.service_scope || '',
-    leadCreatedAt:  lead.created_at,
-    leadUpdatedAt:  lead.updated_at,
+    agentName: agent?.full_name || "",
+    createdBy: creator?.full_name || "",
+    notes: lead.notes,
+    serviceName: signedContract.fields.service_scope || "",
+    leadCreatedAt: lead.created_at,
+    leadUpdatedAt: lead.updated_at,
     lastContactedAt: lead.last_contacted_at,
   };
 
   try {
-    const response = await fetch(coreCaseUrl + '/api/integrations/aucwin/sale-done', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-integration-secret': coreCaseSecret,
+    const response = await fetch(
+      coreCaseUrl + "/api/integrations/aucwin/sale-done",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-integration-secret": coreCaseSecret,
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+    );
 
     const result = await response.json();
 
     if (!response.ok || !result.success) {
-      return res.status(502).json(new apiResponse(502, null, `CoreCase rejected the transfer: ${result.message || 'Unknown error'}`));
+      return res
+        .status(502)
+        .json(
+          new apiResponse(
+            502,
+            null,
+            `CoreCase rejected the transfer: ${result.message || "Unknown error"}`,
+          ),
+        );
     }
 
     // Mark contract as synced
     signedContract.corecase_synced = true;
     signedContract.corecase_synced_at = new Date();
-    signedContract.corecase_project_id = result.projectId || '';
+    signedContract.corecase_project_id = result.projectId || "";
     await signedContract.save({ validateBeforeSave: false });
 
     // Log activity
     await logActivity(req.db, {
       lead_id: lead._id,
-      type: 'corecase_synced',
-      title: 'Lead moved to CoreCase',
-      metadata: { project_id: result.projectId, contract_id: signedContract._id },
+      type: "corecase_synced",
+      title: "Lead moved to CoreCase",
+      metadata: {
+        project_id: result.projectId,
+        contract_id: signedContract._id,
+      },
       user_id: req.user._id,
       department_id: lead.department_id,
     });
 
-    emitChange('contracts');
-    emitChange('activities');
+    emitChange("contracts");
+    emitChange("activities");
 
-    res.json(new apiResponse(200, { projectId: result.projectId, duplicate: result.duplicate || false }));
+    res.json(
+      new apiResponse(200, {
+        projectId: result.projectId,
+        duplicate: result.duplicate || false,
+      }),
+    );
   } catch (err) {
-    console.error('CoreCase integration error:', err);
-    res.status(502).json(new apiResponse(502, null, 'Failed to connect to CoreCase. Please check the connection and try again.'));
+    console.error("CoreCase integration error:", err);
+    res
+      .status(502)
+      .json(
+        new apiResponse(
+          502,
+          null,
+          "Failed to connect to CoreCase. Please check the connection and try again.",
+        ),
+      );
   }
 });
-
 
 /* ══════════════════════════════════════════════════════════════════
    Email templates — FULL contract content, NO yellow highlighting
@@ -462,7 +738,7 @@ ${body}
 </html>`;
 
 const bold = (t) => `<strong>${t}</strong>`;
-const dv = (v) => `<strong>${v || '—'}</strong>`; // dynamic value — bold, no yellow
+const dv = (v) => `<strong>${v || "—"}</strong>`; // dynamic value — bold, no yellow
 
 function paymentMethodsHtml() {
   return `
@@ -488,7 +764,6 @@ function paymentMethodsHtml() {
 
 <p style="margin:16px 0 0;font-style:italic;">This agreement shall be rendered null and void unless it is duly executed by the client and the corresponding payment is made within a 14-day period from the date of its creation.</p>`;
 }
-
 
 /* ── Initial Consultation Agreement – full email ─────────────────── */
 function initialConsultationEmailHtml(f, signingUrl) {
@@ -540,8 +815,8 @@ function initialConsultationEmailHtml(f, signingUrl) {
 </tr>
 <tr><td>&nbsp;</td><td>&nbsp;</td></tr>
 <tr>
-<td>${f.date_short || ''}</td>
-<td>${f.date_short || ''}</td>
+<td>${f.date_short || ""}</td>
+<td>${f.date_short || ""}</td>
 </tr>
 <tr>
 <td>___________________________________</td>
@@ -563,15 +838,17 @@ ${paymentMethodsHtml()}
 `);
 }
 
-
 /* ── Service Agreement – full email ──────────────────────────────── */
 function serviceAgreementEmailHtml(f, signingUrl) {
   // Build payment schedule rows
-  let paymentScheduleRows = '';
+  let paymentScheduleRows = "";
   if (f.payment_schedule?.length > 0) {
-    paymentScheduleRows = f.payment_schedule.map((ps, i) =>
-      `<tr><td style="border:1px solid #cbd5e1;padding:6px 10px;">${i + 1}.</td><td style="border:1px solid #cbd5e1;padding:6px 10px;">${ps.label}</td><td style="border:1px solid #cbd5e1;padding:6px 10px;text-align:right;">${ps.amount}</td></tr>`
-    ).join('');
+    paymentScheduleRows = f.payment_schedule
+      .map(
+        (ps, i) =>
+          `<tr><td style="border:1px solid #cbd5e1;padding:6px 10px;">${i + 1}.</td><td style="border:1px solid #cbd5e1;padding:6px 10px;">${ps.label}</td><td style="border:1px solid #cbd5e1;padding:6px 10px;text-align:right;">${ps.amount}</td></tr>`,
+      )
+      .join("");
   }
 
   return emailWrap(`
@@ -587,7 +864,7 @@ function serviceAgreementEmailHtml(f, signingUrl) {
 
 <p>IN CONSIDERATION of the mutual covenants contained in this Agreement, the parties agree as follows:</p>
 
-<h3 style="font-size:15px;margin:20px 0 6px;font-weight:700;">1. Scope of Services &ndash; ${dv(f.service_scope || 'As specified')}</h3>
+<h3 style="font-size:15px;margin:20px 0 6px;font-weight:700;">1. Scope of Services &ndash; ${dv(f.service_scope || "As specified")}</h3>
 
 <h3 style="font-size:15px;margin:20px 0 6px;font-weight:700;">2. DEFINITIONS</h3>
 <p>The terms set out in this Service Agreement have the meaning given to such terms in the Service Agreement Regulation and By-law of the College, as amended from time to time.</p>
@@ -645,11 +922,13 @@ function serviceAgreementEmailHtml(f, signingUrl) {
 </tr></thead>
 <tbody>
 <tr><td style="border:1px solid #cbd5e1;padding:6px 10px;">1</td><td style="border:1px solid #cbd5e1;padding:6px 10px;">Professional Fees + Total including tax</td><td style="border:1px solid #cbd5e1;padding:6px 10px;text-align:right;">${dv(f.professional_fees)}</td></tr>
-<tr><td style="border:1px solid #cbd5e1;padding:6px 10px;">2</td><td style="border:1px solid #cbd5e1;padding:6px 10px;">Government Application fees paid by the client</td><td style="border:1px solid #cbd5e1;padding:6px 10px;text-align:right;">${dv(f.government_fees || 'As applicable')}</td></tr>
+<tr><td style="border:1px solid #cbd5e1;padding:6px 10px;">2</td><td style="border:1px solid #cbd5e1;padding:6px 10px;">Government Application fees paid by the client</td><td style="border:1px solid #cbd5e1;padding:6px 10px;text-align:right;">${dv(f.government_fees || "As applicable")}</td></tr>
 </tbody>
 </table>
 
-${f.payment_schedule?.length > 0 ? `
+${
+  f.payment_schedule?.length > 0
+    ? `
 <h4 style="font-size:14px;margin:16px 0 6px;font-weight:700;">Payment Schedule</h4>
 <table width="100%" style="border-collapse:collapse;font-size:13px;margin:8px 0 16px;" cellpadding="0">
 <thead><tr style="background:#f1f5f9;">
@@ -658,7 +937,9 @@ ${f.payment_schedule?.length > 0 ? `
 <th style="border:1px solid #cbd5e1;padding:6px 10px;text-align:right;">Amount</th>
 </tr></thead>
 <tbody>${paymentScheduleRows}</tbody>
-</table>` : ''}
+</table>`
+    : ""
+}
 
 <p>5.3 Administrative updates, including but not limited to change of address with Immigration, Refugees and Citizenship Canada (IRCC), the Immigration and Refugee Board of Canada (IRB), and any of its divisions (including the RPD, RAD, IAD, and ID), or any other applicable authority, will be subject to a fixed fee of $50 per request, payable upon completion of the service.</p>
 
@@ -772,7 +1053,6 @@ ${paymentMethodsHtml()}
 `);
 }
 
-
 /* ── Confirmation email (sent to owner after signing) ────────────── */
 function confirmationEmailHtml(ownerName, clientName, templateLabel, signedAt) {
   return `
@@ -784,10 +1064,10 @@ function confirmationEmailHtml(ownerName, clientName, templateLabel, signedAt) {
     <h1 style="color: white; margin: 0; font-size: 22px;">Contract Signed!</h1>
   </div>
   <div style="background: white; padding: 32px; border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 16px 16px;">
-    <p style="font-size: 16px;">Hello <strong>${ownerName || 'Team'}</strong>,</p>
+    <p style="font-size: 16px;">Hello <strong>${ownerName || "Team"}</strong>,</p>
     <p><strong>${clientName}</strong> has successfully signed the <strong>${templateLabel}</strong>.</p>
     <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 16px; margin: 20px 0;">
-      <p style="margin: 0; font-size: 14px;"><strong>Signed at:</strong> ${signedAt.toLocaleString('en-CA', { dateStyle: 'long', timeStyle: 'short' })}</p>
+      <p style="margin: 0; font-size: 14px;"><strong>Signed at:</strong> ${signedAt.toLocaleString("en-CA", { dateStyle: "long", timeStyle: "short" })}</p>
     </div>
     <p>You can now go to this lead's detail page and click <strong>"Move to CoreCase"</strong> to transfer the case.</p>
   </div>

@@ -59,6 +59,7 @@ export const ENUMS = {
     "contract_sent",
     "contract_signed",
     "corecase_synced",
+    "aucbill_synced",
   ],
   noteColor: ["yellow", "pink", "blue", "green", "purple", "orange"],
   channelType: ["general", "department", "direct", "group"],
